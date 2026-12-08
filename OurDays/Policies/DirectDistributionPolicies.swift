@@ -16,11 +16,11 @@ enum DirectDistribution {
     /// and by the repository on GitHub; the first one that answers wins.
     static let feedURLs: [URL] = [
         URL(string: "https://ourdays.cn/mac/latest.json")!,
-        URL(string: "https://raw.githubusercontent.com/BeenLi/OurDays/main/docs/site/mac/latest.json")!,
+        URL(string: "https://raw.githubusercontent.com/siliconhiker/OurDays/main/docs/site/mac/latest.json")!,
     ]
 
     /// Where a person goes to download by hand (the DMG and the release notes).
-    static let releasesPageURL = URL(string: "https://github.com/BeenLi/OurDays/releases/latest")!
+    static let releasesPageURL = URL(string: "https://github.com/siliconhiker/OurDays/releases/latest")!
 }
 
 /// `docs/site/mac/latest.json`, written by `Scripts/release-mac-dmg.sh`.

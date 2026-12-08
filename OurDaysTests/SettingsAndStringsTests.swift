@@ -270,7 +270,7 @@ final class DirectDistributionUpdatePolicyTests: XCTestCase {
 
     private func feed(
         build: Int = 42,
-        downloadURL: String = "https://github.com/BeenLi/OurDays/releases/download/v2.2/OurDays.dmg",
+        downloadURL: String = "https://github.com/siliconhiker/OurDays/releases/download/v2.2/OurDays.dmg",
         minimumSystemVersion: String? = nil
     ) -> DirectDistributionUpdateFeed {
         DirectDistributionUpdateFeed(
@@ -286,8 +286,8 @@ final class DirectDistributionUpdatePolicyTests: XCTestCase {
 
     func testDecodesTheFeedTheReleaseScriptWrites() throws {
         let json = """
-        {"version":"2.2","build":42,"downloadURL":"https://github.com/BeenLi/OurDays/releases/download/v2.2/OurDays.dmg",
-         "releaseNotesURL":"https://github.com/BeenLi/OurDays/releases/tag/v2.2","notesZh":"修复","notesEn":"Fixes","minimumSystemVersion":"15.0"}
+        {"version":"2.2","build":42,"downloadURL":"https://github.com/siliconhiker/OurDays/releases/download/v2.2/OurDays.dmg",
+         "releaseNotesURL":"https://github.com/siliconhiker/OurDays/releases/tag/v2.2","notesZh":"修复","notesEn":"Fixes","minimumSystemVersion":"15.0"}
         """
         let decoded = try XCTUnwrap(DirectDistributionUpdatePolicy.decode(Data(json.utf8)))
         XCTAssertEqual(decoded.build, 42)

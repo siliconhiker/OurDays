@@ -16,6 +16,6 @@
 - 用已配置的 ASC API key 核查构建、创建/确认外部测试组、提交 Beta App Review、审核通过后开启 public link。
 - **安全闸**：任何对 Apple 的提交动作（提交 Beta App Review、开启公开链接）执行前先向用户确认。
 
-## 4. 介绍页落点 → BeenLi.github.io 仓库 `sharecal/` 子目录
+## 4. 介绍页落点 → siliconhiker.github.io 仓库 `sharecal/` 子目录
 - 自包含静态页（HTML + 内嵌样式 + 截图），直接提交进 master。
 - 注意：该仓库是 Hexo 构建产物；若日后 `hexo deploy` 覆盖，需要把同样内容放进 Hexo 源仓库的 `source/`。提醒用户但本计划不处理源仓库。

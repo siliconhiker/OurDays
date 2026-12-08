@@ -273,7 +273,7 @@ feed = {
     "version": version,
     "build": int(build),
     "downloadURL": f"https://ourdays.cn/mac/OurDays-{version}.dmg",
-    "releaseNotesURL": f"https://github.com/BeenLi/OurDays/releases/tag/v{version}",
+    "releaseNotesURL": f"https://github.com/siliconhiker/OurDays/releases/tag/v{version}",
     "notesZh": os.environ.get("NOTES_ZH") or None,
     "notesEn": os.environ.get("NOTES_EN") or None,
     "minimumSystemVersion": min_macos or None,

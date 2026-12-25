@@ -17,15 +17,16 @@
 
 | 项 | 值 |
 |---|---|
-| 证书来源 | 腾讯云免费证书 · TrustAsia C1 DV Free(证书 ID `ZDIVHagT`) |
+| 证书来源 | Let's Encrypt,由服务器上的 certbot 2.8.0(系统包)签发,2026-12-25 起**自动续期** |
 | 覆盖域名 (SAN) | `ourdays.cn`, `www.ourdays.cn` |
-| 有效期 | **2026-07-15 ~ 2026-10-13(约 90 天,到期需手动续)** |
-| 证书部署位置 | `/etc/nginx/ssl/ourdays.cn/fullchain.crt`(644)、`private.key`(600) |
+| 证书位置 | `/etc/letsencrypt/live/ourdays.cn/fullchain.pem`、`privkey.pem`(certbot 管理,不要手动覆盖) |
+| 续期任务 | `certbot-renew.timer`,每天检查两次,到期前 30 天换新 |
+| 续期后重载 | `/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh`(先 `nginx -t`,通过才 reload) |
+| 域名验证 | HTTP-01,验证目录 `/var/www/acme`,由 `/etc/nginx/acme-challenge.inc` 提供 |
 | nginx 站点配置 | `/etc/nginx/conf.d/ourdays.conf`(本目录 `ourdays.conf` 为其副本) |
-| 原配置备份 | 服务器 `/etc/nginx/nginx.conf.bak-2026-07-15-1357` |
+| 改动前的配置备份 | 服务器 `/root/nginx-conf-backup-20261225/`、`/etc/nginx/nginx.conf.bak-2026-07-15-1357` |
 
-验证通过项:`nginx -t` ok · 证书↔私钥 modulus 匹配 · 证书链 `Verify return code: 0 (ok)` ·
-本地与外网 `https://ourdays.cn`、`https://www.ourdays.cn` 均 `HTTP/2 200` · `http://` 自动 `301` 跳 `https://`。
+同一台服务器上的 `siliconhiker.com` 用同一套机制,证书各一张,互不影响。
 
 ## 更新网站内容
 
@@ -49,18 +50,50 @@ COPYFILE_DISABLE=1 tar czf - -C docs/site index.html privacy.html support.html a
 > 「让服务器自己 `curl` 从公网源拉取」而非本机 scp 推。首页/图资源:
 > `https://leeberty.uk/sharecal/assets/{calendar,activity,invites}.png`。
 
-## 证书续期(⚠️ 到期前必做,免费证书不自动续期)
+## 证书续期(自动,平时不用管)
 
-TrustAsia DV Free 有效期仅 90 天。**2026-10-13 前**:
+查看状态:
 
-1. 腾讯云 SSL 证书控制台 → 重新申请免费证书(主域名 `ourdays.cn`)→ DNS 验证 → 下载 **Nginx 版**。
-2. 解压后把新证书替换上去(文件名沿用 `fullchain.crt` / `private.key`,配置无需改):
-   ```bash
-   scp <新解压目录>/ourdays.cn_bundle.crt tencent:/etc/nginx/ssl/ourdays.cn/fullchain.crt
-   scp <新解压目录>/ourdays.cn.key        tencent:/etc/nginx/ssl/ourdays.cn/private.key
-   ssh tencent 'chmod 600 /etc/nginx/ssl/ourdays.cn/private.key && nginx -t && systemctl reload nginx'
+```bash
+ssh tencent 'certbot certificates; systemctl list-timers certbot-renew.timer --no-pager'
+```
+
+演练一次续期(走 Let's Encrypt 测试环境,不动线上证书):
+
+```bash
+ssh tencent 'certbot renew --dry-run'
+```
+
+证书剩不到 20 天还没换新,说明续期出了问题,先看日志:
+
+```bash
+ssh tencent 'journalctl -u certbot-renew --no-pager | tail -50'
+```
+
+> Let's Encrypt 不发到期邮件。siliconhikerWeb 的 `publish.sh` 每次发布都会检查这张证书,剩不到 20 天会打 `⚠`。
+
+**不要**再把腾讯云下载的证书传到 `/etc/nginx/ssl/ourdays.cn/`:nginx 已经不读那里了。
+那里留着的旧 TrustAsia 证书 2027-03-15 到期,只在到期前作备用。
+
+在新服务器上重建时,除了 `ourdays.conf` 还需要:
+
+1. `dnf install certbot`,建目录 `/var/www/acme`。
+2. `/etc/nginx/acme-challenge.inc`(被 `ourdays.conf` 的 80 端口 server 引用):
+   ```nginx
+   location ^~ /.well-known/acme-challenge/ {
+       root /var/www/acme;
+       default_type text/plain;
+       try_files $uri =404;
+   }
    ```
-3. 验证:`curl -I --resolve ourdays.cn:443:111.231.31.145 https://ourdays.cn/` 应返回 `HTTP/2 200`。
-
-> 想彻底免除手动续期,可改用 `acme.sh` 或 `certbot`(HTTP-01/DNS-01 自动签发+cron 自动续期);
-> 当前先沿用腾讯云免费证书,靠上面的日历提醒手动续。
+3. 证书签下来之前 443 那段会让 `nginx -t` 失败,先只放 80 端口的 server,签完再加:
+   ```bash
+   certbot certonly --webroot -w /var/www/acme --cert-name ourdays.cn \
+     -d ourdays.cn -d www.ourdays.cn --key-type ecdsa
+   ```
+4. 重载脚本 `/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh`(`chmod 755`):
+   ```sh
+   #!/bin/sh
+   nginx -t -q && systemctl reload nginx
+   ```
+5. `systemctl enable --now certbot-renew.timer`(装好后默认没启用)。

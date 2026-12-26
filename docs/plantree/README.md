@@ -30,7 +30,7 @@ PR 列表、版本进度、待办不放这里：PR 看 GitHub，进度看 `git l
 | [comment-visibility](plans/comment-visibility/decisions/) | 评论红点、谁的日程能评论 |
 | [activity-feed](plans/activity-feed/decisions/) | 「动态」tab 的内容与未读 |
 | [notifications](plans/notifications/decisions/) | 静默推送、后台同步、本地通知 |
-| [calendar-ux-fixes](plans/calendar-ux-fixes/decisions/) | 共同日程评论串、邀请乐观发送 |
+| [calendar-ux-fixes](plans/calendar-ux-fixes/decisions/) | 共同日程评论串、邀请乐观发送、日程归属哪一天 |
 | [ui-redesign](plans/ui-redesign/decisions/) | 视觉、身份颜色、头像、日视图布局 |
 | [code-structure](plans/code-structure/decisions/) | 目录分层、依赖方向、测试 target |
 | [docs-and-site](plans/docs-and-site/decisions/) | README 风格、截图来源 |

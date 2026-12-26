@@ -434,11 +434,23 @@ final class CalendarPagePolicyTests: XCTestCase {
         XCTAssertFalse(includes(86_400, 86_400))
     }
 
-    func testAllDayAndWeekKeepStartBasedSelection() {
-        XCTAssertFalse(includes(-3600, 1800, allDay: true))
+    func testWeekKeepsTimedEventsOnTheirStartPage() {
         XCTAssertFalse(includes(-3600, 1800, mode: .week))
-        XCTAssertTrue(includes(0, 1800, allDay: true))
         XCTAssertTrue(includes(0, 1800, mode: .week))
+        XCTAssertFalse(includes(86_400, 87_300, mode: .week))
+    }
+
+    func testAllDayEventIsOnEveryDayItCoversAndNoOther() {
+        // EventKit ends an all-day event at 23:59:59; a midnight end must behave the same.
+        for lastSecond in [TimeInterval(-1), 0] {
+            for mode in [CalendarMode.day, .week] {
+                XCTAssertTrue(includes(0, 86_400 + lastSecond, allDay: true, mode: mode))
+                XCTAssertTrue(includes(-86_400, 86_400 + lastSecond, allDay: true, mode: mode))
+                XCTAssertTrue(includes(-86_400, 172_800 + lastSecond, allDay: true, mode: mode))
+                XCTAssertFalse(includes(86_400, 172_800 + lastSecond, allDay: true, mode: mode))
+                XCTAssertFalse(includes(-86_400, lastSecond, allDay: true, mode: mode))
+            }
+        }
     }
 
     func testPageUsesActualSpringAndAutumnBoundaries() throws {
@@ -504,12 +516,53 @@ final class WeekAgendaPolicyTests: XCTestCase {
         XCTAssertEqual(days[0].items.map(\.kind), [.partner, .joint, .currentMember])
     }
 
+    func testWeekListsAllDayEventsOnTheDaysTheyCover() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = 2
+        let monday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8)))
+        func date(_ dayOffset: Int, _ seconds: TimeInterval = 0) throws -> Date {
+            try XCTUnwrap(calendar.date(byAdding: .day, value: dayOffset, to: monday)).addingTimeInterval(seconds)
+        }
+        func allDay(_ title: String, from first: Int, through last: Int) throws -> EventMirror {
+            eventMirror(
+                id: title, ownerMemberID: "partner", title: title,
+                startDate: try date(first), endDate: try date(last + 1, -1), isAllDay: true
+            )
+        }
+        let midnight = eventMirror(
+            id: "midnight", ownerMemberID: "partner", title: "Midnight",
+            startDate: try date(5), endDate: try date(5, 1800)
+        )
+        let joint = JointScheduleEvent(
+            id: "joint", title: "Anniversary", startDate: try date(6), endDate: try date(7, -1),
+            isAllDay: true, location: nil, notes: nil
+        )
+
+        let days = WeekAgendaPolicy.days(
+            containing: monday,
+            mirrors: [
+                try allDay("Trip", from: -1, through: 1),
+                try allDay("Leave", from: 3, through: 3),
+                midnight
+            ],
+            jointEvents: [joint],
+            currentMemberID: "me",
+            calendar: calendar
+        )
+
+        XCTAssertEqual(
+            days.map { $0.items.map(\.title) },
+            [["Trip"], ["Trip"], [], ["Leave"], [], ["Midnight"], ["Anniversary"]]
+        )
+    }
+
     private func eventMirror(
         id: String,
         ownerMemberID: String,
         title: String,
         startDate: Date,
-        endDate: Date
+        endDate: Date,
+        isAllDay: Bool = false
     ) -> EventMirror {
         EventMirror(
             id: id,
@@ -520,7 +573,7 @@ final class WeekAgendaPolicyTests: XCTestCase {
             occurrenceStartDate: startDate,
             startDate: startDate,
             endDate: endDate,
-            isAllDay: false,
+            isAllDay: isAllDay,
             timeZoneIdentifier: "Asia/Singapore",
             title: title,
             location: nil,

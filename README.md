@@ -91,7 +91,7 @@ CloudKit Schema 部署、双模拟器配对冒烟脚本与 CI 说明见 [开发�
 - [Mac 版 DMG 打包与分发](docs/mac-dmg.md)（[English](docs/mac-dmg.en.md)）——Developer ID 签名、公证、发布与自动更新检查
 - [隐私政策](docs/privacy-policy.md)（[English](docs/privacy-policy.en.md)）与 [使用支持](docs/support.md)（[English](docs/support.en.md)）
 - [同步逐步交互讲解](docs/sync-explainer/index.html)（仅中文，下载后离线浏览器打开，覆盖至 v2.0 核心同步流程）
-- [设计决策记录（plantree）](docs/plantree/) 与 [代码架构约定（CLAUDE.md）](CLAUDE.md)
+- [设计决策记录（plantree）](docs/plantree/) 与 [代码架构约定（AGENTS.md）](AGENTS.md)
 
 ## 开源协议与致谢
 

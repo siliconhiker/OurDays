@@ -91,7 +91,7 @@ See [Development & Operations Guide](docs/development.en.md) for CloudKit schema
 - [Mac DMG Direct Distribution](docs/mac-dmg.en.md) ([简体中文](docs/mac-dmg.md)) — Developer ID signing, notarization, release steps, and built-in update checks
 - [Privacy Policy](docs/privacy-policy.en.md) ([简体中文](docs/privacy-policy.md)) and [Support](docs/support.en.md) ([简体中文](docs/support.md))
 - [Interactive Sync Walkthrough](docs/sync-explainer/index.html) (Chinese only; download and open offline in a browser, covers core sync through v2.0)
-- [Design Decisions (plantree)](docs/plantree/) and [Architecture Conventions (CLAUDE.md)](CLAUDE.md)
+- [Design Decisions (plantree)](docs/plantree/) and [Architecture Conventions (AGENTS.md)](AGENTS.md)
 
 ## License & Acknowledgements
 

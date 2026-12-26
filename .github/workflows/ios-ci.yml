@@ -1,6 +1,6 @@
 name: iOS CI
 
-# Docs-only changes (README, docs/plantree, docs/site, CLAUDE.md) can't break
+# Docs-only changes (README, docs/plantree, docs/site, AGENTS.md) can't break
 # the app, so they don't start a macOS runner at all. A PR that touches both
 # docs and code still runs: paths-ignore only skips when *every* file matches.
 on:

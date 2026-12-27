@@ -2,29 +2,30 @@ import SwiftData
 import XCTest
 
 final class ForegroundSyncPolicyTests: XCTestCase {
-    func testAllowsAutomaticSyncWhenThereIsNoPreviousSync() {
-        XCTAssertTrue(
-            ForegroundSyncPolicy.shouldRunAutomaticSync(
-                lastSyncAt: nil,
-                now: Date(timeIntervalSince1970: 1_000),
-                syncPhase: .idle,
-                hasPendingAcceptedShare: false
-            )
-        )
-    }
-
-    func testSkipsAutomaticSyncWhenLastSyncIsWithinThrottleWindow() {
+    func testAutomaticSyncRunsWhenIdleAndEitherDueOrAShareWasJustAccepted() {
+        let interval = ForegroundSyncPolicy.automaticThrottleInterval
+        let rows: [(label: String, sinceLastSync: TimeInterval?, phase: SyncPhase, pendingShare: Bool, expected: Bool)] = [
+            ("never synced", nil, .idle, false, true),
+            ("one second inside the throttle window", interval - 1, .idle, false, false),
+            ("exactly at the end of the throttle window", interval, .idle, false, true),
+            ("already syncing", nil, .syncing, false, false),
+            ("an accepted share bypasses the throttle", 1, .idle, true, true),
+            ("an accepted share does not start a second sync", nil, .syncing, true, false),
+        ]
         let now = Date(timeIntervalSince1970: 1_000)
-        let lastSyncAt = now.addingTimeInterval(-(ForegroundSyncPolicy.automaticThrottleInterval - 1))
 
-        XCTAssertFalse(
-            ForegroundSyncPolicy.shouldRunAutomaticSync(
-                lastSyncAt: lastSyncAt,
-                now: now,
-                syncPhase: .idle,
-                hasPendingAcceptedShare: false
+        for row in rows {
+            XCTAssertEqual(
+                ForegroundSyncPolicy.shouldRunAutomaticSync(
+                    lastSyncAt: row.sinceLastSync.map { now.addingTimeInterval(-$0) },
+                    now: now,
+                    syncPhase: row.phase,
+                    hasPendingAcceptedShare: row.pendingShare
+                ),
+                row.expected,
+                row.label
             )
-        )
+        }
     }
 
     func testAutomaticThrottleIsShortEnoughToFeelLive() {
@@ -32,56 +33,6 @@ final class ForegroundSyncPolicyTests: XCTestCase {
         // keep automatic refreshes within a minute so a partner's change shows up
         // shortly after re-foregrounding or switching tabs.
         XCTAssertLessThanOrEqual(ForegroundSyncPolicy.automaticThrottleInterval, 60)
-    }
-
-    func testAllowsAutomaticSyncWhenThrottleWindowHasElapsed() {
-        let now = Date(timeIntervalSince1970: 1_000)
-        let lastSyncAt = now.addingTimeInterval(-ForegroundSyncPolicy.automaticThrottleInterval)
-
-        XCTAssertTrue(
-            ForegroundSyncPolicy.shouldRunAutomaticSync(
-                lastSyncAt: lastSyncAt,
-                now: now,
-                syncPhase: .idle,
-                hasPendingAcceptedShare: false
-            )
-        )
-    }
-
-    func testSkipsAutomaticSyncWhileSyncing() {
-        XCTAssertFalse(
-            ForegroundSyncPolicy.shouldRunAutomaticSync(
-                lastSyncAt: nil,
-                now: Date(timeIntervalSince1970: 1_000),
-                syncPhase: .syncing,
-                hasPendingAcceptedShare: false
-            )
-        )
-    }
-
-    func testPendingAcceptedShareBypassesThrottleWhenIdle() {
-        let now = Date(timeIntervalSince1970: 1_000)
-        let lastSyncAt = now.addingTimeInterval(-1)
-
-        XCTAssertTrue(
-            ForegroundSyncPolicy.shouldRunAutomaticSync(
-                lastSyncAt: lastSyncAt,
-                now: now,
-                syncPhase: .idle,
-                hasPendingAcceptedShare: true
-            )
-        )
-    }
-
-    func testPendingAcceptedShareDoesNotStartDuplicateSync() {
-        XCTAssertFalse(
-            ForegroundSyncPolicy.shouldRunAutomaticSync(
-                lastSyncAt: nil,
-                now: Date(timeIntervalSince1970: 1_000),
-                syncPhase: .syncing,
-                hasPendingAcceptedShare: true
-            )
-        )
     }
 }
 
@@ -99,76 +50,32 @@ final class CloudKitForegroundSyncPolicyTests: XCTestCase {
         )
     }
 
-    func testSkipsCloudKitWhenSharingDisabledEvenIfForced() {
-        XCTAssertFalse(
-            CloudKitForegroundSyncPolicy.shouldRunCloudKit(
-                iCloudSharingEnabled: false,
-                hasStartedPairing: true,
-                partnerShareOwnerID: "partner-owner",
-                outgoingShareParticipantIDs: ["participant"],
-                forceCloudKit: true
-            )
-        )
-    }
+    func testCloudKitRunsOnlyWithSharingOnAndAPairingSignalOrAForcedSync() {
+        let rows: [(
+            label: String, sharingOn: Bool, started: Bool, partnerOwner: String?,
+            outgoing: [String], forced: Bool, expected: Bool
+        )] = [
+            ("sharing off wins even when forced", false, true, "partner-owner", ["participant"], true, false),
+            ("nothing set before pairing", true, false, nil, [], false, false),
+            ("pairing was started", true, true, nil, [], false, true),
+            ("a partner share is stored", true, false, "partner-owner", [], false, true),
+            ("someone joined my share", true, false, nil, ["participant"], false, true),
+            ("forced after accepting a share", true, false, nil, [], true, true),
+        ]
 
-    func testSkipsCloudKitBeforePairingWhenThereIsNoAcceptedShareSignal() {
-        XCTAssertFalse(
-            CloudKitForegroundSyncPolicy.shouldRunCloudKit(
-                iCloudSharingEnabled: true,
-                hasStartedPairing: false,
-                partnerShareOwnerID: nil,
-                outgoingShareParticipantIDs: [],
-                forceCloudKit: false
+        for row in rows {
+            XCTAssertEqual(
+                CloudKitForegroundSyncPolicy.shouldRunCloudKit(
+                    iCloudSharingEnabled: row.sharingOn,
+                    hasStartedPairing: row.started,
+                    partnerShareOwnerID: row.partnerOwner,
+                    outgoingShareParticipantIDs: row.outgoing,
+                    forceCloudKit: row.forced
+                ),
+                row.expected,
+                row.label
             )
-        )
-    }
-
-    func testRunsCloudKitForPairingSignalsOrAcceptedShareSignal() {
-        XCTAssertTrue(
-            CloudKitForegroundSyncPolicy.shouldRunCloudKit(
-                iCloudSharingEnabled: true,
-                hasStartedPairing: true,
-                partnerShareOwnerID: nil,
-                outgoingShareParticipantIDs: [],
-                forceCloudKit: false
-            )
-        )
-        XCTAssertTrue(
-            CloudKitForegroundSyncPolicy.shouldRunCloudKit(
-                iCloudSharingEnabled: true,
-                hasStartedPairing: false,
-                partnerShareOwnerID: "partner-owner",
-                outgoingShareParticipantIDs: [],
-                forceCloudKit: false
-            )
-        )
-        XCTAssertTrue(
-            CloudKitForegroundSyncPolicy.shouldRunCloudKit(
-                iCloudSharingEnabled: true,
-                hasStartedPairing: false,
-                partnerShareOwnerID: nil,
-                outgoingShareParticipantIDs: ["participant"],
-                forceCloudKit: false
-            )
-        )
-        XCTAssertTrue(
-            CloudKitForegroundSyncPolicy.shouldRunCloudKit(
-                iCloudSharingEnabled: true,
-                hasStartedPairing: false,
-                partnerShareOwnerID: nil,
-                outgoingShareParticipantIDs: [],
-                forceCloudKit: true
-            )
-        )
-    }
-}
-
-final class ShareCalModelContainerTests: XCTestCase {
-    @MainActor
-    func testMakesLocalContainerWhenCloudKitEntitlementsArePresent() throws {
-        let container = try ShareCalModelContainer.make(isStoredInMemoryOnly: true)
-
-        XCTAssertNotNil(container)
+        }
     }
 }
 
@@ -215,8 +122,22 @@ final class BackgroundRefreshSchedulePolicyTests: XCTestCase {
         XCTAssertEqual(BackgroundRefreshSchedulePolicy.minimumInterval, 15 * 60)
     }
 
-    func testTaskIdentifierMatchesBundlePrefix() {
+    func testTaskIdentifierIsTheOneInfoPlistPermits() throws {
+        // AGENTS.md, "Renaming": this identifier keeps CoupleCalendar. BGTaskScheduler
+        // refuses to register one that Info.plist does not list, and background refresh
+        // then stops for everyone.
         XCTAssertEqual(BackgroundRefreshSchedulePolicy.taskIdentifier, "com.leeberty.CoupleCalendar.refresh")
+
+        let infoPlist = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("OurDays/App/Info.plist")
+        guard let data = try? Data(contentsOf: infoPlist) else {
+            throw XCTSkip("The checkout is not readable from where the tests run.")
+        }
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        let permitted = try XCTUnwrap(plist["BGTaskSchedulerPermittedIdentifiers"] as? [String])
+        XCTAssertTrue(permitted.contains(BackgroundRefreshSchedulePolicy.taskIdentifier))
     }
 }
 
@@ -481,8 +402,11 @@ final class OwnRecordAdoptionPolicyTests: XCTestCase {
         let phoneKey = EventMirrorKeyPolicy.makeMirrorKey(for: phone)
         let macRecord = ownMirrors(of: [mac], keptKeys: [EventMirrorKeyPolicy.makeMirrorKey(for: mac): "mac:x"])
 
+        // Without a whole-zone read a confirmed stamp still counts: the phone keeps its
+        // own record, neither moving to the Mac's nor holding the upload back.
         let confirmedPhone = resolve([phone], cloud: macRecord, confirmed: [phoneKey], wholeZone: false, onMac: false)
         XCTAssertNil(confirmedPhone.keptKeys[phoneKey])
+        XCTAssertTrue(confirmedPhone.heldKeys.isEmpty)
 
         let newOnPhone = resolve([phone], cloud: macRecord, wholeZone: false, onMac: false)
         XCTAssertEqual(newOnPhone.keptKeys[phoneKey], "mac:x")
@@ -496,12 +420,29 @@ final class OwnRecordAdoptionPolicyTests: XCTestCase {
     }
 
     func testEventsSharingOneStableKeyAdoptNothing() {
+        // One invitation in two calendars with the same title: same UID, so the stable
+        // keys collide on the Mac and on the phone, and no record can be told from the other.
         let first = ownEvent(id: "a", calendar: "mac-cal")
         let second = ownEvent(id: "b", calendar: "mac-cal-2")
-        let uploaded = ownMirrors(of: [ownEvent(id: "p", calendar: "phone-cal")])
-        // Same UID, same calendar title: the stable keys collide.
+        let uploaded = ownMirrors(of: [
+            ownEvent(id: "p1", calendar: "phone-cal"),
+            ownEvent(id: "p2", calendar: "phone-cal-2")
+        ])
+        let colliding = Set(EventStableKeyPolicy.stableKeys(for: [first, second]).values)
+        XCTAssertEqual(colliding.count, 1)
+        XCTAssertEqual(uploaded.count, 2)
+        XCTAssertEqual(Set(uploaded.compactMap(\.stableKey)), colliding)
+
         let result = resolve([first, second], cloud: uploaded)
-        XCTAssertFalse(result.keptKeys.values.contains(uploaded[0].mirrorKey))
+
+        // What the Mac does today: each event starts its own record beside the phone's two.
+        let firstKey = EventMirrorKeyPolicy.makeMirrorKey(for: first)
+        let secondKey = EventMirrorKeyPolicy.makeMirrorKey(for: second)
+        XCTAssertEqual(result, OwnRecordAdoptionPolicy.Result(
+            keptKeys: [firstKey: "mac:\(firstKey)", secondKey: "mac:\(secondKey)"],
+            heldKeys: [],
+            adoptedKeys: []
+        ))
     }
 
     func testAnEmptyStableKeyIsNeverMatched() {
@@ -519,13 +460,6 @@ final class OwnRecordAdoptionPolicyTests: XCTestCase {
 
         XCTAssertEqual(result.keptKeys[macKey], uploaded[0].mirrorKey)
         XCTAssertEqual(result.adoptedKeys, [uploaded[0].mirrorKey])
-    }
-
-    func testWithoutAWholeZoneReadAStampStillCounts() {
-        let phoneKey = EventMirrorKeyPolicy.makeMirrorKey(for: phone)
-        let result = resolve([phone], cloud: [], confirmed: [phoneKey], wholeZone: false, onMac: false)
-        XCTAssertTrue(result.keptKeys.isEmpty)
-        XCTAssertTrue(result.heldKeys.isEmpty)
     }
 
     func testMacYieldsToARecordWrittenFromAnotherDevicesCalendar() {

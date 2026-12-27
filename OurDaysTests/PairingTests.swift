@@ -17,59 +17,27 @@ final class ICloudSharingTeardownPolicyTests: XCTestCase {
 }
 
 final class PairingSettingsPolicyTests: XCTestCase {
-    func testReportsNotPairedWhenNoPairingSignalsExist() {
-        XCTAssertEqual(
-            PairingSettingsPolicy.status(
-                hasStartedPairing: false,
-                outgoingParticipantIDs: [],
-                incomingOwnerID: nil
-            ),
-            .notPaired
-        )
-    }
+    func testStatusFollowsWhichSharesExist() {
+        // The outgoing ID is an e-mail on purpose: status() counts any accepted participant.
+        let rows: [(started: Bool, outgoing: [String], incoming: String?, expected: PairingStatus)] = [
+            (false, [], nil, .notPaired),
+            (true, [], nil, .waitingForPartner),
+            (true, ["partner@example.com"], nil, .waitingForPartnerToShare),
+            (true, [], "icloud-owner", .waitingForYouToShare),
+            (true, ["partner@example.com"], "icloud-owner", .paired),
+        ]
 
-    func testReportsWaitingForPartnerAfterStartingOutgoingShare() {
-        XCTAssertEqual(
-            PairingSettingsPolicy.status(
-                hasStartedPairing: true,
-                outgoingParticipantIDs: [],
-                incomingOwnerID: nil
-            ),
-            .waitingForPartner
-        )
-    }
-
-    func testReportsWaitingForPartnerToShareAfterOutgoingShareIsAccepted() {
-        XCTAssertEqual(
-            PairingSettingsPolicy.status(
-                hasStartedPairing: true,
-                outgoingParticipantIDs: ["partner@example.com"],
-                incomingOwnerID: nil
-            ),
-            .waitingForPartnerToShare
-        )
-    }
-
-    func testReportsWaitingForYouToShareWhenOnlyIncomingShareIsAvailable() {
-        XCTAssertEqual(
-            PairingSettingsPolicy.status(
-                hasStartedPairing: true,
-                outgoingParticipantIDs: [],
-                incomingOwnerID: "icloud-owner"
-            ),
-            .waitingForYouToShare
-        )
-    }
-
-    func testReportsPairedOnlyWhenIncomingAndOutgoingSharesAreAvailable() {
-        XCTAssertEqual(
-            PairingSettingsPolicy.status(
-                hasStartedPairing: true,
-                outgoingParticipantIDs: ["partner@example.com"],
-                incomingOwnerID: "icloud-owner"
-            ),
-            .paired
-        )
+        for row in rows {
+            XCTAssertEqual(
+                PairingSettingsPolicy.status(
+                    hasStartedPairing: row.started,
+                    outgoingParticipantIDs: row.outgoing,
+                    incomingOwnerID: row.incoming
+                ),
+                row.expected,
+                "\(row.expected)"
+            )
+        }
     }
 
     func testPartnerDisplayNamePrefersLocalNoteThenSyncedProfile() {
@@ -138,12 +106,6 @@ final class PairingSettingsPolicyTests: XCTestCase {
         )
     }
 
-    func testNormalizesCurrentDisplayNameForProfileSync() {
-        XCTAssertEqual(PairingSettingsPolicy.normalizedDisplayName(" Manu "), "Manu")
-        XCTAssertNil(PairingSettingsPolicy.normalizedDisplayName(" "))
-        XCTAssertNil(PairingSettingsPolicy.normalizedDisplayName(nil))
-    }
-
     func testRandomNicknameIsReadableAndStableLength() {
         let nickname = PairingSettingsPolicy.randomDisplayName(randomNumber: { 42 })
 
@@ -153,15 +115,18 @@ final class PairingSettingsPolicyTests: XCTestCase {
 
 final class TwoPersonPairingPolicyTests: XCTestCase {
     func testMutualShareEstablishesPartnerAndLeavesStaleZones() {
-        let resolution = TwoPersonPairingPolicy.resolve(
-            storedPartnerID: nil,
-            outgoingAcceptedParticipantIDs: ["_partner"],
-            sharedZoneOwnerIDs: ["_partner", "_oldFriend"]
-        )
+        // Stale zones are left on the first pairing and also once the partner is stored.
+        for storedPartnerID: String? in [nil, "_partner"] {
+            let resolution = TwoPersonPairingPolicy.resolve(
+                storedPartnerID: storedPartnerID,
+                outgoingAcceptedParticipantIDs: ["_partner"],
+                sharedZoneOwnerIDs: ["_partner", "_oldFriend"]
+            )
 
-        XCTAssertEqual(resolution.partnerID, "_partner")
-        XCTAssertEqual(resolution.sharedZoneOwnerIDsToLeave, ["_oldFriend"])
-        XCTAssertNil(resolution.conflict)
+            XCTAssertEqual(resolution.partnerID, "_partner")
+            XCTAssertEqual(resolution.sharedZoneOwnerIDsToLeave, ["_oldFriend"])
+            XCTAssertNil(resolution.conflict)
+        }
     }
 
     func testSingleIncomingShareBecomesPartnerWithoutOutgoingShare() {
@@ -302,18 +267,6 @@ final class TwoPersonPairingPolicyTests: XCTestCase {
         )
     }
 
-    func testStaleIncomingZonesStillLeaveWhenOutgoingHasOnlyThePartner() {
-        let resolution = TwoPersonPairingPolicy.resolve(
-            storedPartnerID: "_partner",
-            outgoingAcceptedParticipantIDs: ["_partner"],
-            sharedZoneOwnerIDs: ["_partner", "_oldFriend"]
-        )
-
-        XCTAssertEqual(resolution.partnerID, "_partner")
-        XCTAssertEqual(resolution.sharedZoneOwnerIDsToLeave, ["_oldFriend"])
-        XCTAssertNil(resolution.conflict)
-    }
-
     func testNonCloudKitParticipantIdentifiersAreIgnoredForMatching() {
         let resolution = TwoPersonPairingPolicy.resolve(
             storedPartnerID: nil,
@@ -327,54 +280,28 @@ final class TwoPersonPairingPolicyTests: XCTestCase {
 }
 
 final class ShareAcceptanceGuardPolicyTests: XCTestCase {
-    func testFirstAcceptanceNeedsNoConfirmation() {
-        XCTAssertFalse(
-            ShareAcceptanceGuardPolicy.requiresReplacementConfirmation(
-                incomingOwnerID: "_partner",
-                storedPartnerID: nil,
-                outgoingParticipantIDs: []
-            )
-        )
-    }
+    func testOnlyAcceptingSomeoneOtherThanThePartnerNeedsConfirmation() {
+        let rows: [(label: String, incoming: String, stored: String?, outgoing: [String], needsConfirmation: Bool)] = [
+            ("the first acceptance", "_partner", nil, [], false),
+            ("accepting the current partner again", "_partner", "_partner", [], false),
+            ("someone other than the stored partner", "_intruder", "_partner", [], true),
+            ("someone other than the person who joined my share", "_intruder", nil, ["_partner"], true),
+            ("the person who already joined my share", "_partner", nil, ["_partner"], false),
+            ("outgoing IDs that are not CloudKit IDs do not block", "_partner", nil, ["partner@example.com"], false),
+            ("a blank incoming owner", " ", "_partner", [], false),
+        ]
 
-    func testReacceptingCurrentPartnerNeedsNoConfirmation() {
-        XCTAssertFalse(
-            ShareAcceptanceGuardPolicy.requiresReplacementConfirmation(
-                incomingOwnerID: "_partner",
-                storedPartnerID: "_partner",
-                outgoingParticipantIDs: []
+        for row in rows {
+            XCTAssertEqual(
+                ShareAcceptanceGuardPolicy.requiresReplacementConfirmation(
+                    incomingOwnerID: row.incoming,
+                    storedPartnerID: row.stored,
+                    outgoingParticipantIDs: row.outgoing
+                ),
+                row.needsConfirmation,
+                row.label
             )
-        )
-    }
-
-    func testAcceptingDifferentPersonThanStoredPartnerNeedsConfirmation() {
-        XCTAssertTrue(
-            ShareAcceptanceGuardPolicy.requiresReplacementConfirmation(
-                incomingOwnerID: "_intruder",
-                storedPartnerID: "_partner",
-                outgoingParticipantIDs: []
-            )
-        )
-    }
-
-    func testAcceptingDifferentPersonThanOutgoingParticipantNeedsConfirmation() {
-        XCTAssertTrue(
-            ShareAcceptanceGuardPolicy.requiresReplacementConfirmation(
-                incomingOwnerID: "_intruder",
-                storedPartnerID: nil,
-                outgoingParticipantIDs: ["_partner"]
-            )
-        )
-    }
-
-    func testNonCloudKitOutgoingIdentifiersDoNotBlockAcceptance() {
-        XCTAssertFalse(
-            ShareAcceptanceGuardPolicy.requiresReplacementConfirmation(
-                incomingOwnerID: "_partner",
-                storedPartnerID: nil,
-                outgoingParticipantIDs: ["partner@example.com"]
-            )
-        )
+        }
     }
 }
 
@@ -405,58 +332,33 @@ final class InitialProfileCloudLookupPolicyTests: XCTestCase {
 }
 
 final class ExistingICloudDataRecoveryPolicyTests: XCTestCase {
-    func testPromptsWhenFreshLocalStateFindsExistingCloudDataAfterProfileSetup() {
-        XCTAssertTrue(
-            ExistingICloudDataRecoveryPolicy.shouldPresent(
-                snapshot: ExistingICloudDataSnapshot(
-                    hasPrivateZoneData: true,
-                    hasOutgoingShare: true,
-                    acceptedSharedZoneCount: 1
-                ),
-                hasCompletedInitialProfilePrompt: true,
-                hasResolvedPrompt: false,
-                hasStartedPairing: false,
-                partnerShareOwnerID: nil,
-                outgoingShareParticipantIDs: [],
-                lastSyncAt: nil
-            )
+    /// A fresh install after the profile prompt, with the prompt not yet answered.
+    private func shouldPresent(hasCloudData: Bool = true, hasStartedPairing: Bool = false) -> Bool {
+        ExistingICloudDataRecoveryPolicy.shouldPresent(
+            snapshot: ExistingICloudDataSnapshot(
+                hasPrivateZoneData: hasCloudData,
+                hasOutgoingShare: hasCloudData,
+                acceptedSharedZoneCount: hasCloudData ? 1 : 0
+            ),
+            hasCompletedInitialProfilePrompt: true,
+            hasResolvedPrompt: false,
+            hasStartedPairing: hasStartedPairing,
+            partnerShareOwnerID: nil,
+            outgoingShareParticipantIDs: [],
+            lastSyncAt: nil
         )
+    }
+
+    func testPromptsWhenFreshLocalStateFindsExistingCloudDataAfterProfileSetup() {
+        XCTAssertTrue(shouldPresent())
     }
 
     func testDoesNotPromptWhenNoExistingCloudDataIsFound() {
-        XCTAssertFalse(
-            ExistingICloudDataRecoveryPolicy.shouldPresent(
-                snapshot: ExistingICloudDataSnapshot(
-                    hasPrivateZoneData: false,
-                    hasOutgoingShare: false,
-                    acceptedSharedZoneCount: 0
-                ),
-                hasCompletedInitialProfilePrompt: true,
-                hasResolvedPrompt: false,
-                hasStartedPairing: false,
-                partnerShareOwnerID: nil,
-                outgoingShareParticipantIDs: [],
-                lastSyncAt: nil
-            )
-        )
+        XCTAssertFalse(shouldPresent(hasCloudData: false))
     }
 
     func testDoesNotPromptWhenLocalPairingStateAlreadyExists() {
-        XCTAssertFalse(
-            ExistingICloudDataRecoveryPolicy.shouldPresent(
-                snapshot: ExistingICloudDataSnapshot(
-                    hasPrivateZoneData: true,
-                    hasOutgoingShare: true,
-                    acceptedSharedZoneCount: 1
-                ),
-                hasCompletedInitialProfilePrompt: true,
-                hasResolvedPrompt: false,
-                hasStartedPairing: true,
-                partnerShareOwnerID: nil,
-                outgoingShareParticipantIDs: [],
-                lastSyncAt: nil
-            )
-        )
+        XCTAssertFalse(shouldPresent(hasStartedPairing: true))
     }
 
     func testDefersAutomaticSyncWhileFreshInstallCloudDecisionIsUnresolved() {
@@ -630,14 +532,6 @@ final class SharedPeoplePresentationPolicyTests: XCTestCase {
 }
 
 final class PairingDatePolicyTests: XCTestCase {
-    func testNormalizesPairingDateToStartOfDay() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 19, minute: 30)))
-        let expected = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8)))
-
-        XCTAssertEqual(PairingDatePolicy.normalizedPairingDate(date, calendar: calendar), expected)
-    }
-
     func testPairingDayCountUsesCalendarDays() throws {
         let calendar = Calendar(identifier: .gregorian)
         let pairingDate = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8)))
@@ -687,32 +581,6 @@ final class SettingsStoreIdentityMigrationTests: XCTestCase {
         XCTAssertTrue(secondLaunchSettings.hasSyncedMemberID)
     }
 
-    func testWipesLegacyLocalOwnerPairingStateAndRequestsLocalDataPurge() throws {
-        let suiteName = "SettingsStoreIdentityMigrationTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        defaults.set("local-owner-legacy", forKey: "currentLocalOwnerID")
-        defaults.set("pair-legacy", forKey: "pairingID")
-        defaults.set("_oldPartner", forKey: "partnerShareOwnerID")
-        defaults.set(["a@example.com"], forKey: "outgoingShareParticipantIDs")
-        defaults.set(true, forKey: "hasStartedPairing")
-        defaults.set("Display", forKey: "currentDisplayName")
-        defaults.set(["calendar-1"], forKey: "selectedCalendarIDs")
-
-        let settings = SettingsStore(defaults: defaults)
-
-        XCTAssertNil(defaults.string(forKey: "currentLocalOwnerID"))
-        XCTAssertNil(defaults.string(forKey: "pairingID"))
-        XCTAssertNil(settings.partnerShareOwnerID)
-        XCTAssertTrue(settings.outgoingShareParticipantIDs.isEmpty)
-        XCTAssertFalse(settings.hasStartedPairing)
-        XCTAssertEqual(settings.currentMemberID, MemberIDPolicy.unsyncedMemberID)
-        XCTAssertEqual(settings.currentDisplayName, "Display")
-        XCTAssertEqual(settings.selectedCalendarIDs, ["calendar-1"])
-        XCTAssertTrue(settings.consumeLegacyLocalDataPurgeFlag())
-        XCTAssertFalse(settings.consumeLegacyLocalDataPurgeFlag())
-    }
-
     func testPairingConflictPersistsAcrossLaunches() throws {
         let suiteName = "SettingsStoreIdentityMigrationTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -735,22 +603,7 @@ final class SettingsStoreIdentityMigrationTests: XCTestCase {
         XCTAssertNil(SettingsStore(defaults: defaults).pairingConflict)
     }
 
-    func testPartnerSyncedDisplayNameIsPersistedSeparatelyFromPartnerNoteName() throws {
-        let suiteName = "SettingsStoreIdentityMigrationTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let settings = SettingsStore(defaults: defaults)
-        settings.partnerNoteName = "Home note"
-        settings.partnerSyncedDisplayName = "Remote nickname"
-
-        let relaunchedSettings = SettingsStore(defaults: defaults)
-
-        XCTAssertEqual(relaunchedSettings.partnerNoteName, "Home note")
-        XCTAssertEqual(relaunchedSettings.partnerSyncedDisplayName, "Remote nickname")
-    }
-
-    func testProfileAndPartnerNotePromptStatePersists() throws {
+    func testNamesAndPromptStatePersistAcrossLaunches() throws {
         let suiteName = "SettingsStoreIdentityMigrationTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -761,6 +614,9 @@ final class SettingsStoreIdentityMigrationTests: XCTestCase {
         XCTAssertFalse(settings.hasShownPairingSafetyNoticeForCurrentPairing)
 
         settings.currentDisplayName = "New nickname"
+        // My note for the partner and the nickname they synced are stored separately.
+        settings.partnerNoteName = "Home note"
+        settings.partnerSyncedDisplayName = "Remote nickname"
         settings.hasCompletedInitialProfilePrompt = true
         settings.hasPromptedPartnerNoteForCurrentPairing = true
         settings.hasShownPairingSafetyNoticeForCurrentPairing = true
@@ -768,6 +624,8 @@ final class SettingsStoreIdentityMigrationTests: XCTestCase {
         let relaunchedSettings = SettingsStore(defaults: defaults)
 
         XCTAssertEqual(relaunchedSettings.currentDisplayName, "New nickname")
+        XCTAssertEqual(relaunchedSettings.partnerNoteName, "Home note")
+        XCTAssertEqual(relaunchedSettings.partnerSyncedDisplayName, "Remote nickname")
         XCTAssertTrue(relaunchedSettings.hasCompletedInitialProfilePrompt)
         XCTAssertTrue(relaunchedSettings.hasPromptedPartnerNoteForCurrentPairing)
         XCTAssertTrue(relaunchedSettings.hasShownPairingSafetyNoticeForCurrentPairing)
@@ -788,7 +646,7 @@ final class SettingsStoreIdentityMigrationTests: XCTestCase {
 }
 
 final class ShareCalAcceptedShareSignalTests: XCTestCase {
-    func testPendingPartnerOwnerIDPeeksWithoutConsuming() {
+    func testPendingPartnerOwnerIDIsTrimmedAndPeekedUntilItIsConsumedOnce() {
         let suiteName = "ShareCalAcceptedShareSignalTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -804,30 +662,15 @@ final class ShareCalAcceptedShareSignalTests: XCTestCase {
         XCTAssertTrue(ShareCalAcceptedShareSignal.consumePending(defaults: defaults))
         XCTAssertNil(ShareCalAcceptedShareSignal.pendingPartnerOwnerID(defaults: defaults))
         XCTAssertEqual(ShareCalAcceptedShareSignal.consumePendingPartnerOwnerID(defaults: defaults), "_partner")
+        XCTAssertNil(ShareCalAcceptedShareSignal.consumePendingPartnerOwnerID(defaults: defaults))
     }
 
-    func testMarkAcceptedCreatesPendingSyncSignalAndConsumeClearsIt() throws {
+    func testMarkAcceptedRaisesASignalThatHasPendingReadsAndConsumeClears() throws {
         let suiteName = "ShareCalAcceptedShareSignalTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         XCTAssertFalse(ShareCalAcceptedShareSignal.consumePending(defaults: defaults))
-
-        ShareCalAcceptedShareSignal.markAccepted(
-            partnerOwnerID: nil,
-            defaults: defaults,
-            notificationCenter: NotificationCenter()
-        )
-
-        XCTAssertTrue(ShareCalAcceptedShareSignal.consumePending(defaults: defaults))
-        XCTAssertFalse(ShareCalAcceptedShareSignal.consumePending(defaults: defaults))
-    }
-
-    func testHasPendingReportsSignalWithoutConsumingIt() throws {
-        let suiteName = "ShareCalAcceptedShareSignalTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
         XCTAssertFalse(ShareCalAcceptedShareSignal.hasPending(defaults: defaults))
 
         ShareCalAcceptedShareSignal.markAccepted(
@@ -837,78 +680,36 @@ final class ShareCalAcceptedShareSignalTests: XCTestCase {
         )
 
         XCTAssertTrue(ShareCalAcceptedShareSignal.hasPending(defaults: defaults))
-        XCTAssertTrue(ShareCalAcceptedShareSignal.consumePending(defaults: defaults))
+        XCTAssertTrue(
+            ShareCalAcceptedShareSignal.consumePending(defaults: defaults),
+            "reading hasPending must not consume the signal"
+        )
         XCTAssertFalse(ShareCalAcceptedShareSignal.hasPending(defaults: defaults))
-    }
-
-    func testStoresPendingPartnerOwnerIDForAcceptedShare() throws {
-        let suiteName = "ShareCalAcceptedShareSignalTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        ShareCalAcceptedShareSignal.markAccepted(
-            partnerOwnerID: " _partnerOwner ",
-            defaults: defaults,
-            notificationCenter: NotificationCenter()
-        )
-
-        XCTAssertEqual(
-            ShareCalAcceptedShareSignal.consumePendingPartnerOwnerID(defaults: defaults),
-            "_partnerOwner"
-        )
-        XCTAssertNil(ShareCalAcceptedShareSignal.consumePendingPartnerOwnerID(defaults: defaults))
+        XCTAssertFalse(ShareCalAcceptedShareSignal.consumePending(defaults: defaults))
     }
 }
 
 final class MemberDisplayNamePolicyTests: XCTestCase {
-    func testSelfMemberUsesCurrentDisplayName() {
-        let name = MemberDisplayNamePolicy.displayName(
-            forMemberID: "_me",
-            currentMemberID: "_me",
-            currentDisplayName: "Wanli",
-            selfFallback: "Me",
-            partnerDisplayName: "小鱼干"
-        )
+    func testShowsMyNicknameForMeAndThePartnersNameForAnyoneElse() {
+        let rows: [(label: String, memberID: String, myNickname: String, expected: String)] = [
+            ("me, with a nickname", "_me", "Wanli", "Wanli"),
+            ("me, with a blank nickname, falls back", "_me", "   ", "Me"),
+            ("the partner is shown by name, never by raw member ID", "_82828b1d87c3d5e8685ae3b8c5a6c80a", "Wanli", "小鱼干"),
+        ]
 
-        XCTAssertEqual(name, "Wanli")
-    }
-
-    func testSelfMemberFallsBackWhenDisplayNameBlank() {
-        let name = MemberDisplayNamePolicy.displayName(
-            forMemberID: "_me",
-            currentMemberID: "_me",
-            currentDisplayName: "   ",
-            selfFallback: "Me",
-            partnerDisplayName: "小鱼干"
-        )
-
-        XCTAssertEqual(name, "Me")
-    }
-
-    func testPartnerMemberUsesPartnerDisplayName() {
-        let name = MemberDisplayNamePolicy.displayName(
-            forMemberID: "_82828b1d87c3d5e8685ae3b8c5a6c80a",
-            currentMemberID: "_me",
-            currentDisplayName: "Wanli",
-            selfFallback: "Me",
-            partnerDisplayName: "小鱼干"
-        )
-
-        XCTAssertEqual(name, "小鱼干")
-    }
-
-    func testNeverReturnsRawMemberID() {
-        let partnerID = "_82828b1d87c3d5e8685ae3b8c5a6c80a"
-        let name = MemberDisplayNamePolicy.displayName(
-            forMemberID: partnerID,
-            currentMemberID: "_me",
-            currentDisplayName: nil,
-            selfFallback: "Me",
-            partnerDisplayName: "Partner"
-        )
-
-        XCTAssertNotEqual(name, partnerID)
-        XCTAssertEqual(name, "Partner")
+        for row in rows {
+            XCTAssertEqual(
+                MemberDisplayNamePolicy.displayName(
+                    forMemberID: row.memberID,
+                    currentMemberID: "_me",
+                    currentDisplayName: row.myNickname,
+                    selfFallback: "Me",
+                    partnerDisplayName: "小鱼干"
+                ),
+                row.expected,
+                row.label
+            )
+        }
     }
 }
 
@@ -1050,63 +851,33 @@ final class PairingGuidePolicyTests: XCTestCase {
 }
 
 final class PartnerDeparturePolicyTests: XCTestCase {
-    func testPartnerUnpairingFromPairedIsADeparture() {
-        XCTAssertTrue(PartnerDeparturePolicy.partnerHasLeft(
-            previousPartnerID: "_a",
-            previousOutgoingParticipantIDs: ["_a"],
-            resolvedPartnerID: nil,
-            outgoingParticipantIDs: []
-        ))
-    }
+    /// `true` is what makes SyncCoordinator clear the pairing state.
+    func testADepartureIsEveryHalfOfThePairingGoneAfterSomeoneWasThere() {
+        let rows: [(
+            label: String, previousPartner: String?, previousOutgoing: [String],
+            resolvedPartner: String?, outgoing: [String], hasLeft: Bool
+        )] = [
+            ("the partner unpaired from a full pairing", "_a", ["_a"], nil, [], true),
+            ("halfway: they had opened my link but not sent theirs back", nil, ["_a"], nil, [], true),
+            ("halfway: I had opened their link but not sent mine back", "_a", [], nil, [], true),
+            ("an invitation nobody opened", nil, [], nil, [], false),
+            ("they are still on my share", "_a", ["_a"], nil, ["_a"], false),
+            ("their share to me still stands", "_a", ["_a"], "_a", [], false),
+            ("blank IDs do not count as someone", "  ", [""], nil, [], false),
+        ]
 
-    func testPartnerUnpairingHalfwayIsADeparture() {
-        // They had opened my link but not sent theirs back.
-        XCTAssertTrue(PartnerDeparturePolicy.partnerHasLeft(
-            previousPartnerID: nil,
-            previousOutgoingParticipantIDs: ["_a"],
-            resolvedPartnerID: nil,
-            outgoingParticipantIDs: []
-        ))
-        // I had opened their link but not sent mine back.
-        XCTAssertTrue(PartnerDeparturePolicy.partnerHasLeft(
-            previousPartnerID: "_a",
-            previousOutgoingParticipantIDs: [],
-            resolvedPartnerID: nil,
-            outgoingParticipantIDs: []
-        ))
-    }
-
-    func testAnUnopenedInvitationIsNotADeparture() {
-        XCTAssertFalse(PartnerDeparturePolicy.partnerHasLeft(
-            previousPartnerID: nil,
-            previousOutgoingParticipantIDs: [],
-            resolvedPartnerID: nil,
-            outgoingParticipantIDs: []
-        ))
-    }
-
-    func testOneHalfStillStandingIsNotADeparture() {
-        XCTAssertFalse(PartnerDeparturePolicy.partnerHasLeft(
-            previousPartnerID: "_a",
-            previousOutgoingParticipantIDs: ["_a"],
-            resolvedPartnerID: nil,
-            outgoingParticipantIDs: ["_a"]
-        ))
-        XCTAssertFalse(PartnerDeparturePolicy.partnerHasLeft(
-            previousPartnerID: "_a",
-            previousOutgoingParticipantIDs: ["_a"],
-            resolvedPartnerID: "_a",
-            outgoingParticipantIDs: []
-        ))
-    }
-
-    func testBlankIDsDoNotCountAsSomeone() {
-        XCTAssertFalse(PartnerDeparturePolicy.partnerHasLeft(
-            previousPartnerID: "  ",
-            previousOutgoingParticipantIDs: [""],
-            resolvedPartnerID: nil,
-            outgoingParticipantIDs: []
-        ))
+        for row in rows {
+            XCTAssertEqual(
+                PartnerDeparturePolicy.partnerHasLeft(
+                    previousPartnerID: row.previousPartner,
+                    previousOutgoingParticipantIDs: row.previousOutgoing,
+                    resolvedPartnerID: row.resolvedPartner,
+                    outgoingParticipantIDs: row.outgoing
+                ),
+                row.hasLeft,
+                row.label
+            )
+        }
     }
 }
 

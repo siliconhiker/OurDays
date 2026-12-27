@@ -2120,8 +2120,8 @@ final class CloudKitCoupleSpaceService {
         }
     }
 
-    /// One visible-push subscription per nudge kind on my private database (decision
-    /// 0005): each kind has its own fixed title, the body is the nudge's `text`.
+    /// One visible-push subscription per nudge kind on my private database (notifications
+    /// decision 0005): each kind has its own fixed title, the body is the nudge's `text`.
     func configureNudgeSubscriptions(titles: [PartnerNudgeKind: String]) async throws {
         let subscriptions: [CKSubscription] = PartnerNudgeKind.allCases.compactMap { kind in
             guard let title = titles[kind] else { return nil }

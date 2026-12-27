@@ -29,7 +29,7 @@ PR 列表、版本进度、待办不放这里：PR 看 GitHub，进度看 `git l
 - 整篇作废：旧篇状态改成 `Superseded by [NNNN](文件名)`。
 - 只改掉其中几条：旧篇状态后面加「部分已改（见后续）」，在状态下面加一行 `- **后续**：`，写清哪一条被哪一篇改成了什么。
 
-编号在主题目录内唯一。合并前看一眼 main 上这个目录的最新编号，和别的分支撞了就改自己的，文件名、标题和引用一起改。
+编号在主题目录内唯一。合并前看一眼 main 上这个目录的最新编号，和别的分支撞了就改自己的，文件名、标题和引用一起改。CI 会跑 `Scripts/check-plantree.py`：编号重复、标题和文件名对不上、链接失效、主题表漏写、代码里引用了不存在的决策，都会报错。本地可以直接运行 `python3 Scripts/check-plantree.py`。
 
 引用一篇决策时带上主题，比如代码注释里写 `notifications decision 0004`：每个主题都从 0001 编号，只写编号分不清是哪一篇。
 
@@ -48,6 +48,6 @@ PR 列表、版本进度、待办不放这里：PR 看 GitHub，进度看 `git l
 | [code-structure](plans/code-structure/decisions/) | 目录分层、依赖方向、测试 target |
 | [docs-and-site](plans/docs-and-site/decisions/) | README 风格、截图来源 |
 | [releases](plans/releases/decisions/) | 上架、语言与地区、评分请求、Mac DMG 分发 |
-| [public-launch](plans/public-launch/decisions/) | 已归档：外部 TestFlight 与早期介绍页 |
+| [public-launch](plans/public-launch/decisions/) | 已归档：外部 TestFlight。介绍页现在在 ourdays.cn（`docs/site/`） |
 
 新主题直接建目录，再在上表加一行。

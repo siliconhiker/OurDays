@@ -1,6 +1,6 @@
 # Decision 0017 — 每台设备都上传自己的日程，Mac 先认领 iPhone 已有的记录
 
-- **日期**：2026-11-25　**状态**：Accepted，部分已改（见后续）
+- **日期**：2026-11-25　**状态**：Accepted，部分已改（见后续）　**PR**：#73
 - **范围**：`OwnEventUploadPolicy`、`OwnRecordAdoptionPolicy`、`OwnRecordUploadFilterPolicy`；`SyncCoordinator.foregroundSync` 中自己日程的生成、上传、对账删除和硬删除；`OwnRelayedSettings.macUploadsOwnEventsAt`
 - **后续**：第 1 条有补充：几条日程算出同一个编号（同一个邀请出现在两个同名日历里）时，不再放弃认领，而是各认领一条（[0024](0024-events-sharing-a-stable-key-share-out-the-records.md)）。
 

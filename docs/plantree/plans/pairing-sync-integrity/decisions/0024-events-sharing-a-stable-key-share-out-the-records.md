@@ -1,6 +1,6 @@
 # Decision 0024 — 几条日程编号相同时，各认领一条记录
 
-- **日期**：2026-12-27　**状态**：Accepted
+- **日期**：2026-12-27　**状态**：Accepted　**PR**：#106
 - **范围**：`OwnRecordAdoptionPolicy.resolve`（补充 [0017](0017-every-device-uploads-own-events.md) 第 1、2 条）
 
 ## 背景（原本的工作方式）

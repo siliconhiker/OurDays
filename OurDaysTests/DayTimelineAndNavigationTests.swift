@@ -160,6 +160,48 @@ final class DayTimelineJointLayoutPolicyTests: XCTestCase {
     }
 }
 
+final class DayTimelineAllDayPolicyTests: XCTestCase {
+    func testOrdersByStartThenLongestThenID() {
+        func event(_ id: String, _ start: TimeInterval, _ end: TimeInterval) -> JointScheduleEvent {
+            JointScheduleEvent(
+                id: id,
+                title: id,
+                startDate: Date(timeIntervalSince1970: start),
+                endDate: Date(timeIntervalSince1970: end),
+                isAllDay: true,
+                location: nil,
+                notes: nil
+            )
+        }
+
+        let ordered = DayTimelineAllDayPolicy.ordered(
+            [event("b", 100, 200), event("late", 200, 900), event("a", 100, 200), event("trip", 100, 300), event("early", 0, 200)],
+            start: \.startDate,
+            end: \.endDate
+        )
+
+        XCTAssertEqual(ordered.map(\.id), ["early", "trip", "a", "b", "late"])
+    }
+
+    func testJointEventsStackAboveTheTallerLane() {
+        XCTAssertEqual(DayTimelineAllDayPolicy.rowCount(joint: 0, mine: 0, partner: 0), 0)
+        XCTAssertEqual(DayTimelineAllDayPolicy.rowCount(joint: 1, mine: 0, partner: 0), 1)
+        XCTAssertEqual(DayTimelineAllDayPolicy.rowCount(joint: 1, mine: 1, partner: 2), 3)
+    }
+
+    func testHeightFitsUpToTheLimitThenStopsGrowing() {
+        func height(_ rows: Int) -> CGFloat {
+            DayTimelineAllDayPolicy.visibleHeight(rowCount: rows, rowHeight: 26, spacing: 4)
+        }
+
+        XCTAssertEqual(height(0), 0)
+        XCTAssertEqual(height(1), 26)
+        XCTAssertEqual(height(3), 86)
+        XCTAssertEqual(height(4), 103)
+        XCTAssertEqual(height(9), height(4))
+    }
+}
+
 final class DayTimelineScrollTargetPolicyTests: XCTestCase {
     func testDefaultsInitialScrollTargetToEightAM() {
         let targetY = DayTimelineScrollTargetPolicy.defaultTargetY(hourHeight: 58)

@@ -63,6 +63,7 @@ Full FAQ in [Data Safety](docs/data-safety.en.md):
 ## Install & Quick Build
 
 - **iPhone & Mac App Store**: download from the [App Store](https://apps.apple.com/app/id6772868166) (iOS 18.0+ / macOS 15.0+).
+- **iPhone beta**: install TestFlight, then open the [public beta link](https://testflight.apple.com/join/HurDYCT9) on your iPhone (iOS 18.0+, limited places). The beta replaces the App Store version and uses your real iCloud data, so install over the existing app and don't delete it first. Report problems in TestFlight or as an [issue](https://github.com/siliconhiker/OurDays/issues); cover real events before posting screenshots.
 - **Notarized Mac DMG**: download from [GitHub Releases](https://github.com/siliconhiker/OurDays/releases/latest) (or [ourdays.cn](https://ourdays.cn/mac/OurDays.dmg)) and drag OurDays to Applications. Same app and identical iCloud data as the Mac App Store build — keep only one copy on a Mac. Build & update details: [Mac DMG Guide](docs/mac-dmg.en.md).
 
 Local Xcode build & tests (Debug defines `LOCAL_SIGNING`, turning CloudKit off so you can build the UI and run all unit tests without a paid Apple Developer account):

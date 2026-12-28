@@ -63,6 +63,7 @@ App 采用四个标准 Tab：
 ## 安装与本地构建
 
 - **iPhone / Mac App Store**：前往 [App Store](https://apps.apple.com/cn/app/id6772868166) 下载（iOS 18.0+ / macOS 15.0+）。
+- **iPhone 测试版**：安装 TestFlight 后，在 iPhone 上打开 [公开测试链接](https://testflight.apple.com/join/HurDYCT9)（iOS 18.0+，名额有限）。测试版会替换 App Store 版并使用真实的 iCloud 数据，请直接覆盖安装，不要先删除 App。问题可在 TestFlight 里反馈或提 [issue](https://github.com/siliconhiker/OurDays/issues)，公开截图前请遮住真实日程。
 - **Mac 公证 DMG**：从 [ourdays.cn](https://ourdays.cn/mac/OurDays.dmg) 或 [GitHub Release](https://github.com/siliconhiker/OurDays/releases/latest) 下载并拖入「应用程序」。它与 Mac App Store 版是同一个 App、同一份 iCloud 数据，一台 Mac 仅需保留一份；打包与更新机制见 [Mac DMG 说明](docs/mac-dmg.md)。
 
 本地 Xcode 构建与测试（Debug 默认开启 `LOCAL_SIGNING`，关闭 CloudKit，无需付费 Apple 开发者账号即可编译运行 UI 与全部单测）：

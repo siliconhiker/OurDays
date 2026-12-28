@@ -287,7 +287,9 @@ enum OwnEventUploadPolicy {
 /// - Several events here with one stable key (one invitation in two calendars of the same
 ///   name) share out the records that carry it, one each (pairing-sync-integrity decision
 ///   0024). Nothing tells such records apart for certain, so each event takes the one most
-///   like it; records beyond the number of events give way like a lost race above.
+///   like it, and the device that sees my whole zone pairs them again when their contents
+///   say another pairing fits better. Records beyond the number of events give way like a
+///   lost race above.
 /// - An empty key, or a record another event here already uses: nothing is adopted.
 enum OwnRecordAdoptionPolicy {
     static let macRecordPrefix = "mac:"
@@ -301,6 +303,10 @@ enum OwnRecordAdoptionPolicy {
         /// Record names taken from another device's live record this sync: the cloud copy
         /// stands until the event changes here.
         var adoptedKeys: Set<String>
+        /// Record names this device's events moved away from. Deleting them removes a
+        /// duplicate, not an event, so their tombstones must not carry the stable key:
+        /// it would hold the event back elsewhere as "deleted on another device".
+        var yieldedKeys: Set<String> = []
     }
 
     /// - `confirmedKeys`: live shadows this device has seen through to the cloud;
@@ -339,21 +345,22 @@ enum OwnRecordAdoptionPolicy {
         let isConfirmed = currentKeys.map { key in
             confirmedKeys.contains(key) && (!cloudCoversWholeZone || cloudKeys.contains(key))
         }
+        let allConfirmedNames = Set(events.indices.filter { isConfirmed[$0] }.map { currentKeys[$0] })
 
         // Events with one stable key: which live record each of them stands for.
-        var sharedOutRecords: [Int: String] = [:]
+        var sharedOutRecords: [Int: EventMirror] = [:]
         for (stableKey, indexes) in indexesByStableKey where indexes.count > 1 {
             // Confirmed names stay put unless the whole zone is known. When it is, they
             // compete with the rest, even if their record still has an older stable key.
-            let settled = cloudCoversWholeZone ? [] : indexes.filter { isConfirmed[$0] }
-            let settledKeys = Set(settled.map { currentKeys[$0] })
-            let confirmedNames = Set(indexes.filter { isConfirmed[$0] }.map { currentKeys[$0] })
+            let confirmed = Set(indexes.filter { isConfirmed[$0] })
+            let confirmedNames = Set(confirmed.map { currentKeys[$0] })
+            let open = cloudCoversWholeZone ? indexes : indexes.filter { !confirmed.contains($0) }
+            let takenNames = cloudCoversWholeZone ? allConfirmedNames.subtracting(confirmedNames) : allConfirmedNames
             let live = cloudOwnMirrors.filter { mirror in
                 mirror.deletedAt == nil
-                    && !settledKeys.contains(mirror.mirrorKey)
+                    && !takenNames.contains(mirror.mirrorKey)
                     && (mirror.stableKey == stableKey || confirmedNames.contains(mirror.mirrorKey))
             }
-            let open = indexes.filter { !settled.contains($0) }
             let shares = shareOut(
                 live,
                 among: open.map { (event: events[$0], currentKey: currentKeys[$0]) },
@@ -372,7 +379,7 @@ enum OwnRecordAdoptionPolicy {
             let records = cloudByStableKey[stableKey] ?? []
             let isShared = (indexesByStableKey[stableKey]?.count ?? 0) > 1
             let winner = isShared
-                ? sharedOutRecords[index]
+                ? sharedOutRecords[index]?.mirrorKey
                 : preferred(records.filter { $0.deletedAt == nil }.map(\.mirrorKey), demoted: writtenHere)
             // With a shared key, a deletion this device made itself says nothing about the
             // events that are still here.
@@ -388,7 +395,10 @@ enum OwnRecordAdoptionPolicy {
                 continue
             }
             if let winner {
-                proposals.append(winner == current ? .keep : .adopt(winner, fromCloud: true))
+                // A shared-out record with other times is a spare, not the other device's
+                // copy of this event, so what this event says is uploaded to it.
+                let isItsCopy = sharedOutRecords[index].map { hasSameTimes($0, events[index]) } ?? true
+                proposals.append(winner == current ? .keep : .adopt(winner, fromCloud: isItsCopy))
             } else if confirmedTombstoneKeys.contains(current), records.contains(where: { $0.mirrorKey == current }) {
                 // This device deleted it itself and the event is back: revive its record.
                 proposals.append(.keep)
@@ -430,67 +440,111 @@ enum OwnRecordAdoptionPolicy {
                 if fromCloud { result.adoptedKeys.insert(key) }
             }
         }
+        let namesInUse = Set(derivedKeys.map { result.keptKeys[$0] ?? $0 })
+        result.yieldedKeys = allConfirmedNames.subtracting(namesInUse)
         return result
     }
 
-    /// Among live records for one event: an iPhone's before a Mac's (a `mac:` name, or on
-    /// a Mac one written from its own calendars: `demoted`), then the smaller name.
+    /// Among live records for one event: an iPhone's, then on a Mac one last written from
+    /// its own calendars (`demoted`; the iPhone may still use it), then a `mac:` name, and
+    /// among equals the smaller name.
     static func preferred(_ keys: [String], demoted: Set<String> = []) -> String? {
         keys.min { precedes($0, $1, demoted: demoted) }
     }
 
     private static func precedes(_ lhs: String, _ rhs: String, demoted: Set<String>) -> Bool {
-        let lhsLate = lhs.hasPrefix(macRecordPrefix) || demoted.contains(lhs)
-        let rhsLate = rhs.hasPrefix(macRecordPrefix) || demoted.contains(rhs)
-        if lhsLate != rhsLate { return !lhsLate }
-        return lhs < rhs
+        func tier(_ key: String) -> Int {
+            if key.hasPrefix(macRecordPrefix) { return 2 }
+            return demoted.contains(key) ? 1 : 0
+        }
+        return (tier(lhs), lhs) < (tier(rhs), rhs)
     }
 
     /// One live record for each event, as far as they go, in the order of `events`. The
-    /// preferred records are used up first, so every device picks the same ones. An event
-    /// whose own record is among them keeps it; the others pair up by likeness.
+    /// preferred records are used up first whatever they say, so every device ends up with
+    /// the same ones. Within them the pairing with the most likeness wins; an event leaves
+    /// the record it has only for a better fit.
     private static func shareOut(
         _ live: [EventMirror],
         among events: [(event: CalendarSourceEvent, currentKey: String)],
         demoted: Set<String>
-    ) -> [String?] {
-        let ranked = live.sorted { precedes($0.mirrorKey, $1.mirrorKey, demoted: demoted) }
-        var free = Array(ranked.prefix(events.count))
-        var shares = [String?](repeating: nil, count: events.count)
+    ) -> [EventMirror?] {
+        var free = live
+            .sorted { precedes($0.mirrorKey, $1.mirrorKey, demoted: demoted) }
+            .prefix(events.count)
+            .map { $0 }
+        var shares = [EventMirror?](repeating: nil, count: events.count)
         for index in events.indices {
             guard let own = free.firstIndex(where: { $0.mirrorKey == events[index].currentKey }) else { continue }
-            shares[index] = free.remove(at: own).mirrorKey
+            shares[index] = free.remove(at: own)
         }
         // By name, not in EventKit's order, so occurrences of one series pair up alike.
-        let open = events.indices
-            .filter { shares[$0] == nil }
-            .sorted { events[$0].currentKey < events[$1].currentKey }
-        for wanted in stride(from: maximumLikeness, through: 0, by: -1) {
-            for index in open where shares[index] == nil {
-                guard let match = free.firstIndex(where: { likeness($0, events[index].event) == wanted }) else { continue }
-                shares[index] = free.remove(at: match).mirrorKey
+        let order = events.indices.sorted { events[$0].currentKey < events[$1].currentKey }
+        for index in order where shares[index] == nil && !free.isEmpty {
+            shares[index] = free.removeFirst()
+        }
+        // Swap pairs while that fits better. Each swap raises the total, so this ends.
+        func fit(_ record: EventMirror?, _ index: Int) -> Int {
+            guard let record else { return 0 }
+            let keepsOwn = record.mirrorKey == events[index].currentKey
+            return likeness(record, events[index].event) * 4 + (keepsOwn ? 1 : 0)
+        }
+        func mayGiveUp(_ index: Int) -> Bool { shares[index]?.mirrorKey != events[index].currentKey }
+        var swapped = true
+        while swapped {
+            swapped = false
+            for (position, lhs) in order.enumerated() {
+                for rhs in order.dropFirst(position + 1) {
+                    // With too few records, one that has its own isn't left without.
+                    if shares[lhs] == nil && !mayGiveUp(rhs) || shares[rhs] == nil && !mayGiveUp(lhs) { continue }
+                    if fit(shares[rhs], lhs) + fit(shares[lhs], rhs) > fit(shares[lhs], lhs) + fit(shares[rhs], rhs) {
+                        shares.swapAt(lhs, rhs)
+                        swapped = true
+                    }
+                }
             }
         }
         return shares
     }
 
-    private static let maximumLikeness = 7
-
     /// How much a record looks like an event: its times, then its calendar's color (which
     /// tells two calendars of one name apart), then its title (hidden in a busy-only copy).
     private static func likeness(_ record: EventMirror, _ event: CalendarSourceEvent) -> Int {
-        let sameTimes = record.startDate == event.startDate
-            && record.endDate == event.endDate
-            && record.isAllDay == event.isAllDay
-        return (sameTimes ? 4 : 0)
+        (hasSameTimes(record, event) ? 4 : 0)
             + (record.calendarColorHex == event.calendarColorHex ? 2 : 0)
             + (record.title == event.title ? 1 : 0)
+    }
+
+    private static func hasSameTimes(_ record: EventMirror, _ event: CalendarSourceEvent) -> Bool {
+        record.startDate == event.startDate
+            && record.endDate == event.endDate
+            && record.isAllDay == event.isAllDay
     }
 }
 
 /// Of the mirrors a sync would upload, the ones the cloud already holds as they are.
 /// Without a look at the cloud everything goes, as before.
 enum OwnRecordUploadFilterPolicy {
+    /// `candidates`, and for events that share a stable key the rest of their group. My
+    /// devices may have paired such events with the records differently, so one edit or
+    /// deletion can land on two records; writing the whole group puts every record right
+    /// again (pairing-sync-integrity decision 0024).
+    static func includingSharedKeyGroups(_ candidates: [EventMirror], among mirrors: [EventMirror]) -> [EventMirror] {
+        let touchedKeys = Set(candidates.compactMap(\.stableKey).filter { !$0.isEmpty })
+        guard !touchedKeys.isEmpty else { return candidates }
+        let groups = Dictionary(
+            grouping: mirrors.filter { $0.deletedAt == nil && touchedKeys.contains($0.stableKey ?? "") },
+            by: { $0.stableKey ?? "" }
+        )
+        let candidateKeys = Set(candidates.map(\.mirrorKey))
+        let others = groups.keys.sorted()
+            .compactMap { groups[$0] }
+            .filter { $0.count > 1 }
+            .flatMap { $0 }
+            .filter { !candidateKeys.contains($0.mirrorKey) }
+        return candidates + others
+    }
+
     static func uploads(
         _ candidates: [EventMirror],
         cloudByKey: [String: EventMirror]?,

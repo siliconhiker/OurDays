@@ -396,8 +396,11 @@ enum OwnRecordAdoptionPolicy {
             }
             if let winner {
                 // A shared-out record with other times is a spare, not the other device's
-                // copy of this event, so what this event says is uploaded to it.
-                let isItsCopy = sharedOutRecords[index].map { hasSameTimes($0, events[index]) } ?? true
+                // copy of this event, so what this event says is uploaded to it. So is any
+                // record once this device has written one of the group: which record says
+                // what is then up to this device, and leaving one alone could lose a copy.
+                let groupIsWritten = (indexesByStableKey[stableKey] ?? []).contains { isConfirmed[$0] }
+                let isItsCopy = sharedOutRecords[index].map { !groupIsWritten && hasSameTimes($0, events[index]) } ?? true
                 proposals.append(winner == current ? .keep : .adopt(winner, fromCloud: isItsCopy))
             } else if confirmedTombstoneKeys.contains(current), records.contains(where: { $0.mirrorKey == current }) {
                 // This device deleted it itself and the event is back: revive its record.
@@ -462,15 +465,22 @@ enum OwnRecordAdoptionPolicy {
 
     /// One live record for each event, as far as they go, in the order of `events`. The
     /// preferred records are used up first whatever they say, so every device ends up with
-    /// the same ones. Within them the pairing with the most likeness wins; an event leaves
-    /// the record it has only for a better fit.
+    /// the same ones; but an iPhone's record an event already has is never left over, since
+    /// giving it up deletes it and the iPhone may have more such events than this device.
+    /// Within them the pairing with the most likeness wins; an event leaves the record it
+    /// has only for a better fit.
     private static func shareOut(
         _ live: [EventMirror],
         among events: [(event: CalendarSourceEvent, currentKey: String)],
         demoted: Set<String>
     ) -> [EventMirror?] {
+        let phoneRecordsInUse = Set(events.map(\.currentKey).filter { !$0.hasPrefix(macRecordPrefix) })
         var free = live
-            .sorted { precedes($0.mirrorKey, $1.mirrorKey, demoted: demoted) }
+            .sorted { lhs, rhs in
+                let lhsInUse = phoneRecordsInUse.contains(lhs.mirrorKey)
+                guard lhsInUse == phoneRecordsInUse.contains(rhs.mirrorKey) else { return lhsInUse }
+                return precedes(lhs.mirrorKey, rhs.mirrorKey, demoted: demoted)
+            }
             .prefix(events.count)
             .map { $0 }
         var shares = [EventMirror?](repeating: nil, count: events.count)
@@ -528,7 +538,8 @@ enum OwnRecordUploadFilterPolicy {
     /// `candidates`, and for events that share a stable key the rest of their group. My
     /// devices may have paired such events with the records differently, so one edit or
     /// deletion can land on two records; writing the whole group puts every record right
-    /// again (pairing-sync-integrity decision 0024).
+    /// again (pairing-sync-integrity decision 0024). Also when only one is left: its record
+    /// may be the one my other device just deleted.
     static func includingSharedKeyGroups(_ candidates: [EventMirror], among mirrors: [EventMirror]) -> [EventMirror] {
         let touchedKeys = Set(candidates.compactMap(\.stableKey).filter { !$0.isEmpty })
         guard !touchedKeys.isEmpty else { return candidates }
@@ -539,7 +550,6 @@ enum OwnRecordUploadFilterPolicy {
         let candidateKeys = Set(candidates.map(\.mirrorKey))
         let others = groups.keys.sorted()
             .compactMap { groups[$0] }
-            .filter { $0.count > 1 }
             .flatMap { $0 }
             .filter { !candidateKeys.contains($0.mirrorKey) }
         return candidates + others

@@ -8,7 +8,7 @@ The project is signed by the maintainer's team, which your Xcode cannot use. Swi
 
 | What you are checking | What you need | Where to look |
 | --- | --- | --- |
-| How merged changes behave on a device, pairing included | An iPhone only | [TestFlight beta](#testflight-beta-no-build-needed) |
+| How merged changes behave on a device, pairing included | An iPhone only (two for pairing) | [TestFlight beta](#testflight-beta-no-build-needed) |
 | Policy logic, strings, most UI | Xcode only, no device | [Development guide](development.en.md#running-unit--ui-tests) |
 | UI, gestures, and system calendar access on a device | Free Apple Account | [Option A](#option-a-free-account-no-pairing) |
 | Pairing, sync, comments, pushes | Paid Apple Developer Program | [Option B](#option-b-paid-account-pairing-and-sync) |

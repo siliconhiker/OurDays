@@ -453,9 +453,13 @@ wait_for_console "$CONSOLE_LOG" "ShareCalDiag deleteSeries succeeded title=.* co
 CAL_TITLE="Unchecked Calendar Event $RANDOM"
 CAL_COMMENT="owner-on-unchecked-$RANDOM"
 CAL_REPLY="partner-on-unchecked-$RANDOM"
+# In the ShareCal calendar. The partner has events of its own called "ShareCal E2E Smoke
+# Test", so looking for that title would prove nothing.
+CAL_OTHER_TITLE="Own Comment Event $RANDOM$RANDOM"
 log "Owner: creating a second calendar, checking it, and commenting on its event..."
 launch_app "$OWNER_UDID" "owner-calendar-seed" \
   -ShareCalSeedSmokeCalendarEvent "$CAL_TITLE" \
+  -ShareCalSeedCalendarEvent -ShareCalSeedCalendarEventTitle "$CAL_OTHER_TITLE" \
   -ShareCalAddEventComment "$CAL_COMMENT" -ShareCalEventCommentTitle "$CAL_TITLE"
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag addEventComment succeeded" $DIAG_TIMEOUT "owner comments on the second calendar's event" >/dev/null
 event_comments "$PARTNER_UDID" "partner-calendar-import" "$CAL_TITLE" "partner imports the second calendar's event" >/dev/null
@@ -473,7 +477,7 @@ assert_record_withdrawn "$(record_probe "$OWNER_UDID" "owner-calendar-record2" "
 assert_record_withdrawn "$(record_probe "$PARTNER_UDID" "partner-calendar-record2" "partner reads the event record after the unchecking")" "partner after the unchecking"
 CAL_GONE=$(event_comments "$PARTNER_UDID" "partner-calendar-gone" "$CAL_TITLE" "partner looks for the event after the unchecking")
 echo "$CAL_GONE" | grep -q "count=0 (no persisted mirror)" || fail "partner still finds the event by its title. Probe: $CAL_GONE"
-CAL_OTHER=$(event_comments "$PARTNER_UDID" "partner-calendar-other" "ShareCal E2E Smoke Test" "partner looks for the still-checked calendar's event")
+CAL_OTHER=$(event_comments "$PARTNER_UDID" "partner-calendar-other" "$CAL_OTHER_TITLE" "partner looks for the still-checked calendar's event")
 echo "$CAL_OTHER" | grep -q " key=" || fail "unchecking one calendar took another calendar's event away. Probe: $CAL_OTHER"
 log "The event is gone from the partner and its content from the cloud; the other calendar stays ✓"
 
@@ -493,7 +497,8 @@ log "The same record is back on both sides with both comments ✓"
 log "Owner: unchecking and removing the second calendar..."
 launch_app "$OWNER_UDID" "owner-calendar-cleanup1" -ShareCalUncheckSmokeCalendar
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag selectSmokeCalendar succeeded selected=false" $DIAG_TIMEOUT "owner unchecks the calendar before removing it" >/dev/null
-launch_app "$OWNER_UDID" "owner-calendar-cleanup2" -ShareCalRemoveSmokeCalendar
+launch_app "$OWNER_UDID" "owner-calendar-cleanup2" -ShareCalRemoveSmokeCalendar \
+  -ShareCalDeleteCalendarEventTitled "$CAL_OTHER_TITLE" -ShareCalForceSync
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag removeSmokeCalendar succeeded count=1" $DIAG_TIMEOUT "owner removes the second calendar" >/dev/null
 
 # ---------- 10. Joint event UI: tapping the green block opens the comment thread ----------

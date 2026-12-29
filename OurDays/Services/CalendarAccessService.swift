@@ -220,7 +220,11 @@ final class CalendarAccessService {
     #if DEBUG
     /// Test-harness only: the throwaway calendar of the unchecked-calendar smoke step.
     func smokeCalendar() -> CalendarDescriptor? {
-        smokeEKCalendars().first.map(descriptor(from:))
+        smokeCalendars().first
+    }
+
+    func smokeCalendars() -> [CalendarDescriptor] {
+        smokeEKCalendars().map(descriptor(from:))
     }
 
     /// Test-harness only: the throwaway calendar another device of the same Apple ID made,
@@ -288,14 +292,13 @@ final class CalendarAccessService {
         let deadline = Date.now.addingTimeInterval(timeout)
         while true {
             eventStore.refreshSourcesIfNecessary()
-            let calendars = smokeEKCalendars()
             let starts = twinEvents(titled: eventTitle).compactMap(\.startDate)
             let isThere = switch spread {
             case .sameTime: starts.count == 2 && starts[0] == starts[1]
             case .hourApart: starts.count == 2 && starts[1].timeIntervalSince(starts[0]) == 60 * 60
             case .single: starts.count == 1
             }
-            if isThere, calendars.count == 2 { return calendars.map(descriptor(from:)) }
+            if isThere, smokeCalendars().count == 2 { return smokeCalendars() }
             guard Date.now < deadline else { return nil }
             try? await Task.sleep(for: .seconds(2))
         }

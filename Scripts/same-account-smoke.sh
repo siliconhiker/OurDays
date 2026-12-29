@@ -18,7 +18,9 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/smoke-common.sh"
 MAC="mac"                                        # the Mac app, where a simulator has a UDID
 MAC_DERIVED="$ROOT_DIR/build/mac-dev"
 MAC_SHARED="$ROOT_DIR/build/mac-second-device"   # requests to the agent, logs back
-OTHER_TITLE="ShareCal E2E Smoke Test"            # the event in the ShareCal calendar
+# The event in the ShareCal calendar. The partner has events of its own called "ShareCal E2E
+# Smoke Test", so this title is new every run; the purge knows it by its prefix.
+OTHER_TITLE="Own Comment Event $RANDOM$RANDOM"
 
 label() {
   case "$1" in
@@ -141,7 +143,8 @@ done
 
 # ---------- 1. The Mac joins ----------
 log "Owner: an event in the ShareCal calendar, and a sync..."
-launch_app "$OWNER_UDID" "same-start-owner" -ShareCalSeedCalendarEvent -ShareCalForceSync
+launch_app "$OWNER_UDID" "same-start-owner" -ShareCalRemoveSmokeCalendar \
+  -ShareCalSeedCalendarEvent -ShareCalSeedCalendarEventTitle "$OTHER_TITLE" -ShareCalForceSync
 wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "owner's first sync" >/dev/null
 
 log "Mac: carrying on with what is already in iCloud..."
@@ -296,8 +299,9 @@ LEFT="$(twins_are "twins-deleted" probe-single 1)"
 [ "$LEFT" = "$((TWIN_START + 3600))" ] || fail "twins-deleted: the moved event should be left, got $LEFT"
 
 # ---------- 7. Clean up ----------
-log "Owner: removing the throwaway calendars..."
-launch_app "$OWNER_UDID" "same-cleanup-owner" -ShareCalRemoveSmokeCalendar
+log "Owner: removing the throwaway calendars and event..."
+launch_app "$OWNER_UDID" "same-cleanup-owner" -ShareCalRemoveSmokeCalendar \
+  -ShareCalDeleteCalendarEventTitled "$OTHER_TITLE"
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag removeSmokeCalendar succeeded count=2" $DIAG_TIMEOUT "owner removes the calendar" >/dev/null
 for udid in "$OWNER_UDID" "$PARTNER_UDID"; do xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true; done
 launch_mac_app quit

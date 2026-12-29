@@ -42,6 +42,11 @@ enum ShareCalLaunchDiagnostics {
         }
         if ShareCalLaunchDiagnosticPolicy.shouldRemoveSmokeCalendar(arguments: arguments) {
             do {
+                // Unchecked first: a run that stopped halfway may have left nothing else checked,
+                // and a missing calendar alone doesn't bring the ShareCal calendar back.
+                for calendar in services.calendarAccess.smokeCalendars() where settings.selectedCalendarIDs.contains(calendar.id) {
+                    settings.toggleCalendarSelection(calendar.id, isSelected: false)
+                }
                 let count = try services.calendarAccess.removeSmokeCalendar()
                 NSLog("%@ removeSmokeCalendar succeeded count=%d", diag, count)
             } catch {

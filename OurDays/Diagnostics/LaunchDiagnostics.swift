@@ -465,7 +465,14 @@ enum ShareCalLaunchDiagnostics {
             eventMirrorService: services.eventMirrorService,
             cloudKit: services.cloudKitIfAvailable
         )
-        await coordinator.foregroundSync(modelContext: modelContext, settings: settings)
+        // A smoke run makes dozens of these syncs. One that lost its connection would leave
+        // old data behind, which the script then reads as a wrong answer: try again.
+        for attempt in 1...3 {
+            await coordinator.foregroundSync(modelContext: modelContext, settings: settings)
+            guard settings.syncPhase == .failed else { return }
+            NSLog("%@ sync attempt %d of 3 did not succeed: %@", diag, attempt, settings.lastSyncError ?? "unknown error")
+            if attempt < 3 { try? await Task.sleep(for: .seconds(10)) }
+        }
     }
 
     private static func acceptedInvitation(in modelContext: ModelContext) -> EventInvitation? {

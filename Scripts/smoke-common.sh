@@ -5,7 +5,6 @@
 
 OWNER_UDID="${OWNER_UDID:-AF9A93BC-6151-4C6D-B5F7-E4F5053351E2}"   # iPhone 17
 PARTNER_UDID="${PARTNER_UDID:-244DFAAC-93A7-4BE7-AEA0-4F0A52ABA7D6}" # iPhone 17 Pro
-SECOND_DEVICE="${SECOND_DEVICE:-}"   # same-account-smoke.sh only: a simulator's UDID, or "mac"
 BUNDLE_ID="com.leeberty.CoupleCalendar"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DERIVED="$ROOT_DIR/build/dev-smoke"
@@ -51,12 +50,12 @@ launch_app() { # launch_app <udid> <console-log-name> [args...]
   # SMOKE_FRESH_INSTALL=1 skips the seeding: the reinstall step must look exactly like a
   # user's fresh install so the recovery path has to bring the nickname back itself.
   local profile_name="SmokeUser"
-  [ "$udid" = "$OWNER_UDID" ] || [ "$udid" = "$SECOND_DEVICE" ] && profile_name="SmokeOwner"
+  [ "$udid" = "$OWNER_UDID" ] && profile_name="SmokeOwner"
   [ "$udid" = "$PARTNER_UDID" ] && profile_name="SmokePartner"
   local seed_args=(-ShareCalSeedProfileName "$profile_name")
   [ "${SMOKE_FRESH_INSTALL:-0}" = "1" ] && seed_args=()
-  if [ "$udid" = "mac" ]; then
-    launch_mac_app "$logname" ${seed_args[@]+"${seed_args[@]}"} "$@"
+  if [ "$udid" = "mac" ]; then   # same-account-smoke.sh: the owner's Mac
+    launch_mac_app "$logname" "$@"
     return
   fi
   xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true
@@ -142,8 +141,6 @@ build_smoke_app() { # build_smoke_app [--skip-build]
 ICLOUD_PRECHECK_WINDOW="${ICLOUD_PRECHECK_WINDOW:-15m}"
 icloud_precheck() { # icloud_precheck <udid> <label> <role>
   local udid="$1" label="$2" role="$3" last
-  local keychain_role="$role"
-  [ "$role" = "second" ] && keychain_role="owner"   # my second device: the same Apple ID
   last=$(xcrun simctl spawn "$udid" log show --last "$ICLOUD_PRECHECK_WINDOW" \
            --style compact --predicate 'process == "cloudd"' 2>/dev/null \
          | grep -E 'AuthTokenError|Finished' | tail -1 || true)
@@ -154,13 +151,13 @@ icloud_precheck() { # icloud_precheck <udid> <label> <role>
     # store <role>), sign out and back in through Settings automatically.
     # AUTO_ICLOUD_RELOGIN=0 turns this off.
     if [ "${AUTO_ICLOUD_RELOGIN:-1}" = "1" ] \
-       && security find-generic-password -s "OurDays smoke simulator iCloud ($keychain_role)" >/dev/null 2>&1; then
+       && security find-generic-password -s "OurDays smoke simulator iCloud ($role)" >/dev/null 2>&1; then
       log "$label simulator's iCloud session has expired (cloudd: AuthTokenError 2011); signing it out and back in..."
-      OWNER_UDID="$OWNER_UDID" PARTNER_UDID="$PARTNER_UDID" SECOND_UDID="$SECOND_DEVICE" SIM_ICLOUD_DERIVED="$DERIVED" \
+      OWNER_UDID="$OWNER_UDID" PARTNER_UDID="$PARTNER_UDID" SIM_ICLOUD_DERIVED="$DERIVED" \
         "$ROOT_DIR/Scripts/sim-icloud-relogin.sh" "$role" \
         || fail "$label simulator: automatic iCloud re-login failed (see above). Sign in by hand in Settings, then rerun."
     else
-      fail "$label simulator's iCloud session has expired (cloudd: AuthTokenError 2011). Run Scripts/sim-icloud-relogin.sh $role (after a one-time 'Scripts/sim-icloud-relogin.sh store $keychain_role'), or sign in again in Settings by hand, then rerun. Last line: $last"
+      fail "$label simulator's iCloud session has expired (cloudd: AuthTokenError 2011). Run Scripts/sim-icloud-relogin.sh $role (after a one-time 'Scripts/sim-icloud-relogin.sh store $role'), or sign in again in Settings by hand, then rerun. Last line: $last"
     fi
   else
     log "$label: cloudd completed a CloudKit operation recently, iCloud token looks valid."

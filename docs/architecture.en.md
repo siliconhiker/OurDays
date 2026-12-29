@@ -155,7 +155,7 @@ OurDays/
 ├── Scripts/
 │   ├── import-cloudkit-schema.sh          Schema completeness verification & Development import
 │   ├── dev-pairing-smoke.sh               Unattended two-simulator CloudKit pairing & sync smoke test
-│   ├── same-account-smoke.sh              Smoke test of two devices of one Apple ID (a third simulator or a Mac user)
+│   ├── same-account-smoke.sh              Smoke test of an iPhone simulator and the Mac app on one Apple ID
 │   ├── same-account-mac-agent.sh          Its half that runs in the Mac's test user
 │   ├── smoke-common.sh                    Functions both smoke tests share
 │   ├── sim-icloud-relogin.sh              Keychain-backed unattended simulator iCloud re-login

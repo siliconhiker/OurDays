@@ -173,36 +173,23 @@ Scripts/dev-pairing-smoke.sh --skip-build
 
 ## 同一个 Apple ID 的两台设备
 
-`Scripts/same-account-smoke.sh` 测的是配对冒烟脚本测不到的部分：你自己的两台设备之间是否一致。Owner 模拟器和第二台设备登录同一个测试 Apple ID，Partner 模拟器在旁边核对。脚本分别从两台设备取消勾选、重新勾选一个临时日历（包括取消最后一个勾选的日历），并断言：另一台的开关跟着变；对方那份内容被清空，重新勾选后恢复成同一条记录；任何日程都不会多出第二条记录。
+`Scripts/same-account-smoke.sh` 测的是配对冒烟脚本测不到的部分：你自己的 iPhone 和 Mac 之间是否一致。Owner 模拟器和 Mac 版 App 使用同一个测试 Apple ID，Partner 模拟器在旁边核对。脚本分别从两台设备取消勾选、重新勾选一个临时日历（包括取消最后一个勾选的日历），并断言：另一台的开关跟着变；对方那份内容被清空，重新勾选后恢复成同一条记录；任何日程都不会多出第二条记录。
 
-先运行 `Scripts/dev-pairing-smoke.sh`：这个脚本要求 Owner 与 Partner 已配对，跑完后仍保持配对。
-
-```bash
-Scripts/same-account-smoke.sh                       # 第二台设备 = 第三台模拟器
-SECOND_DEVICE=mac Scripts/same-account-smoke.sh     # 第二台设备 = Mac 版 App
-```
-
-**第三台模拟器**（只需一次）：新建后登录 Owner 的 Apple ID。密码取自 Owner 的钥匙串条目；Apple 要求验证码时，在新模拟器上输入。
-
-```bash
-xcrun simctl create "OurDays Owner Second" "iPhone 17"
-SECOND_UDID=<udid> Scripts/sim-icloud-relogin.sh second --signin-only
-```
-
-在脚本运行之前，不要在这台模拟器上打开 OurDays。如果 App 启动时 iCloud 日历还没同步过来，它会再建一个 `ShareCal` 日历。
-
-**Mac 版 App** 要在单独的 macOS 用户里运行，绝不能用你自己的用户，否则 App 会同步你自己的 iCloud 和日历。
+Mac 版 App 要在单独的 macOS 用户里运行，绝不能用你自己的用户，否则它会同步你自己的 iCloud 和日历。这个用户只需准备一次：
 
 1. 在「系统设置 → 用户与群组」添加一个标准用户并登录。
-2. 用 Owner 模拟器的 Apple ID 登录 iCloud，打开 iCloud 日历，再打开「日历」App，直到能看到 `ShareCal`。
-3. 在你自己的用户里以 `SECOND_DEVICE=mac` 启动脚本。它会把 Mac 版编译到 `build/mac-dev`，然后等待另一个用户。
-4. 在测试用户的「终端」里，用完整路径运行本仓库的 `Scripts/same-account-mac-agent.sh`，保持运行，并在询问时允许访问日历。
+2. 用 Owner 模拟器的 Apple ID 登录 iCloud，并打开 iCloud 日历。模拟器保持登录。
 
-这个代理脚本按主脚本的要求打开 App。在仓库所有者的用户里，或者登录的不是 Owner 的 Apple ID 时，它会拒绝运行。想在那边手动使用 App，请用完整路径打开 `build/mac-dev/Build/Products/Debug-maccatalyst/OurDays.app`；「应用程序」里的 OurDays 是正式版，连的是 Production。
+之后每次运行：
+
+1. 如果 Owner 与 Partner 还没配对，先运行 `Scripts/dev-pairing-smoke.sh`。本脚本跑完后仍保持配对。
+2. 在你自己的用户里启动 `Scripts/same-account-smoke.sh`。它会把 Mac 版编译到 `build/mac-dev`，然后等待另一个用户。
+3. 在测试用户的「终端」里，用完整路径运行本仓库的 `Scripts/same-account-mac-agent.sh`，保持运行。第一次运行时，请允许访问日历。
+
+这个代理脚本按主脚本的要求打开 App。在仓库所有者的用户里，或者登录的不是 Owner 的 Apple ID 时，它会拒绝运行。它还会先等 iCloud 日历同步过来，因为 App 如果在那之前启动，会再建一个 `ShareCal` 日历。想在那边手动使用 App，请用完整路径打开 `build/mac-dev/Build/Products/Debug-maccatalyst/OurDays.app`；「应用程序」里的 OurDays 是正式版，连的是 Production。
 
 测不到的部分：
 
-- 第三台模拟器只是第二台 *iPhone*。Mac 自己的同步规则（每次读取整个私有 zone，并让位给 iPhone 的记录，见[决策 0017](plantree/plans/pairing-sync-integrity/decisions/0017-every-device-uploads-own-events.md)）只有 `SECOND_DEVICE=mac` 才会运行到。
-- 脚本用代码拨动日历开关，设置页面本身没有测到。
-- 推送：每一步都是启动 App 后同步。模拟器收不到 CloudKit 推送。
-- 真机和 Production 环境。
+- 设置页面：脚本用代码拨动日历开关。
+- 推送：每一步都是启动 App 后同步。
+- 同一个 Apple ID 的两台 iPhone、真机 iPhone，以及 Production 环境。

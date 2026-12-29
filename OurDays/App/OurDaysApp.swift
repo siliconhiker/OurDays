@@ -205,7 +205,7 @@ struct OurDaysApp: App {
 
     init() {
         #if DEBUG && !LOCAL_SIGNING
-        ShareCalLaunchDiagnostics.reportMemberIDAndExitIfRequested()
+        ShareCalLaunchDiagnostics.checkAndExitIfRequested()
         #endif
         ShareCalUITestLaunchPolicy.resetUserDefaultsIfRequested()
         let settings = SettingsStore()

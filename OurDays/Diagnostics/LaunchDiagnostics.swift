@@ -40,10 +40,6 @@ enum ShareCalLaunchDiagnostics {
                 NSLog("%@ seedSmokeCalendarEvent failed: %@", diag, String(describing: error))
             }
         }
-        if ShareCalLaunchDiagnosticPolicy.shouldStampMacUploads(arguments: arguments) {
-            settings.macUploadsOwnEventsAt = OwnSettingsRelayClock.stamp()
-            NSLog("%@ stampMacUploads succeeded", diag)
-        }
         if ShareCalLaunchDiagnosticPolicy.shouldRemoveSmokeCalendar(arguments: arguments) {
             do {
                 let count = try services.calendarAccess.removeSmokeCalendar()
@@ -293,21 +289,46 @@ enum ShareCalLaunchDiagnostics {
     }
 
     #if DEBUG
-    /// Called first in the app's `init`, and holds the main thread until it quits: no
-    /// calendar has been read and nothing synced when a script learns whose account this is.
-    static func reportMemberIDAndExitIfRequested(arguments: [String] = ProcessInfo.processInfo.arguments) {
-        guard ShareCalLaunchDiagnosticPolicy.shouldReportMemberIDAndExit(arguments: arguments) else { return }
-        let prefix = ShareCalLaunchDiagnosticPolicy.diagnosticLogPrefix
-        CKContainer.default().fetchUserRecordID { recordID, error in
-            if let recordID {
-                let hash = SHA256.hash(data: Data(recordID.recordName.utf8)).map { String(format: "%02x", $0) }.joined()
-                NSLog("%@ memberID sha256=%@", prefix, hash)
-            } else {
-                NSLog("%@ memberID failed: %@", prefix, String(describing: error))
-            }
+    /// Called first in the app's `init`, and never returns from a requested check: the app
+    /// itself has read, made and synced nothing when a script learns whose account this is
+    /// and whether its calendars are there.
+    static func checkAndExitIfRequested(arguments: [String] = ProcessInfo.processInfo.arguments) {
+        let reportsMemberID = ShareCalLaunchDiagnosticPolicy.shouldReportMemberIDAndExit(arguments: arguments)
+        let awaitsCalendar = ShareCalLaunchDiagnosticPolicy.shouldAwaitShareCalCalendarAndExit(arguments: arguments)
+        guard reportsMemberID || awaitsCalendar else { return }
+        Task.detached {
+            if reportsMemberID { await reportMemberID() } else { await awaitShareCalCalendar() }
             exit(0)
         }
-        while true { sleep(1) }
+        while true { RunLoop.main.run(until: .now.addingTimeInterval(1)) }
+    }
+
+    nonisolated private static func reportMemberID() async {
+        let prefix = ShareCalLaunchDiagnosticPolicy.diagnosticLogPrefix
+        do {
+            let recordName = try await CKContainer.default().userRecordID().recordName
+            let hash = SHA256.hash(data: Data(recordName.utf8)).map { String(format: "%02x", $0) }.joined()
+            NSLog("%@ memberID sha256=%@", prefix, hash)
+        } catch {
+            NSLog("%@ memberID failed: %@", prefix, String(describing: error))
+        }
+    }
+
+    nonisolated private static func awaitShareCalCalendar() async {
+        let prefix = ShareCalLaunchDiagnosticPolicy.diagnosticLogPrefix
+        do {
+            guard try await CalendarAccessService().requestFullAccess() else {
+                NSLog("%@ shareCalCalendar failed: calendar access was not allowed", prefix)
+                return
+            }
+            // A store made before access was given may keep showing nothing.
+            let count = await CalendarAccessService().waitForICloudShareCalCalendars(
+                timeout: ShareCalLaunchDiagnosticPolicy.calendarArrivalTimeout
+            )
+            NSLog("%@ shareCalCalendar inICloud=%d", prefix, count)
+        } catch {
+            NSLog("%@ shareCalCalendar failed: %@", prefix, String(describing: error))
+        }
     }
 
     /// Flips the throwaway calendar's switch exactly like the row in Settings, then syncs.
@@ -351,7 +372,7 @@ enum ShareCalLaunchDiagnostics {
         let startedAt = Date.now
         guard let calendar = await services.calendarAccess.waitForSmokeCalendar(
             eventTitle: eventTitle,
-            timeout: ShareCalLaunchDiagnosticPolicy.smokeCalendarArrivalTimeout
+            timeout: ShareCalLaunchDiagnosticPolicy.calendarArrivalTimeout
         ) else {
             NSLog("%@ probeSmokeCalendar failed: iCloud Calendar did not bring '%@' in time", diag, eventTitle)
             return

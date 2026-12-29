@@ -122,15 +122,14 @@ enum ShareCalLaunchDiagnosticPolicy {
     /// Wait until iCloud Calendar has brought the throwaway calendar with the event of this
     /// title to this device, sync, then log whether the calendar is checked here.
     static let probeSmokeCalendarArgument = "-ShareCalProbeSmokeCalendar"
-    /// Record that a Mac of mine uploads (`OwnRelayedSettings.macUploadsOwnEventsAt`). An
-    /// iPhone only looks for another device's records while that is so (pairing-sync-integrity
-    /// decision 0017); without it a second iPhone starts a duplicate record for every event.
-    static let stampMacUploadsArgument = "-ShareCalStampMacUploads"
     /// Log a hash of the signed-in Apple ID's member ID and quit before the app does anything
     /// else, so a script can refuse to run on the wrong account.
     static let reportMemberIDAndExitArgument = "-ShareCalReportMemberIDAndExit"
-    /// How long the probe waits for iCloud Calendar, which gets no pushes on a simulator.
-    static let smokeCalendarArrivalTimeout: TimeInterval = 300
+    /// Ask for calendar access, wait until iCloud Calendar has brought the ShareCal calendar,
+    /// log how many there are and quit. An app started before that makes a second one.
+    static let awaitShareCalCalendarAndExitArgument = "-ShareCalAwaitShareCalCalendarAndExit"
+    /// How long to wait for iCloud Calendar to bring a calendar to this device.
+    static let calendarArrivalTimeout: TimeInterval = 300
     static let smokeCalendarTitle = "OurDays Smoke Calendar"
     static let smokeCalendarEventLocation = "Smoke Location"
     static let smokeCalendarEventNotes = "Smoke Notes"
@@ -300,12 +299,12 @@ enum ShareCalLaunchDiagnosticPolicy {
         value(after: probeSmokeCalendarArgument, arguments: arguments)
     }
 
-    static func shouldStampMacUploads(arguments: [String]) -> Bool {
-        arguments.contains(stampMacUploadsArgument)
-    }
-
     static func shouldReportMemberIDAndExit(arguments: [String]) -> Bool {
         arguments.contains(reportMemberIDAndExitArgument)
+    }
+
+    static func shouldAwaitShareCalCalendarAndExit(arguments: [String]) -> Bool {
+        arguments.contains(awaitShareCalCalendarAndExitArgument)
     }
 
     /// Live records of the same event under another name: what the partner would see twice.

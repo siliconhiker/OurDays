@@ -225,7 +225,7 @@ final class CalendarAccessService {
 
     /// Test-harness only: the throwaway calendar another device of the same Apple ID made,
     /// once iCloud Calendar has brought exactly one with this event here (an earlier run's
-    /// may still be on its way out). A simulator gets no pushes, so keep asking.
+    /// may still be on its way out).
     func waitForSmokeCalendar(eventTitle: String, timeout: TimeInterval) async -> CalendarDescriptor? {
         let deadline = Date.now.addingTimeInterval(timeout)
         while true {
@@ -242,6 +242,21 @@ final class CalendarAccessService {
                 }
             }
             guard Date.now < deadline else { return nil }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    /// Test-harness only: how many ShareCal calendars iCloud has brought here, waiting for
+    /// the first one.
+    func waitForICloudShareCalCalendars(timeout: TimeInterval) async -> Int {
+        let deadline = Date.now.addingTimeInterval(timeout)
+        while true {
+            eventStore.refreshSourcesIfNecessary()
+            let count = eventStore.calendars(for: .event).filter {
+                $0.source?.sourceType == .calDAV
+                    && ShareCalCalendarBootstrapPolicy.isShareCalCalendar(descriptor(from: $0))
+            }.count
+            guard count == 0, Date.now < deadline else { return count }
             try? await Task.sleep(for: .seconds(2))
         }
     }

@@ -13,9 +13,6 @@
 # Then, whenever a simulator's session expires:
 #   Scripts/sim-icloud-relogin.sh owner           # or: partner
 #   Scripts/sim-icloud-relogin.sh owner --signin-only   # simulator is already signed out
-# same-account-smoke.sh's second device signs in with the owner's Keychain item. Its very
-# first sign-in asks for a verification code: type it on the simulator, the test waits.
-#   SECOND_UDID=<udid> Scripts/sim-icloud-relogin.sh second --signin-only
 # Scripts/dev-pairing-smoke.sh calls this automatically when its precheck finds an
 # expired session and the Keychain item exists.
 #
@@ -37,11 +34,7 @@ die() { printf '\033[1;31m[sim-icloud FAILED]\033[0m %s\n' "$*" >&2; exit 1; }
 # would put the start of the password in the log kept on failure. Drop the text.
 redact_typing() { sed -E '/ Type .* into /s/ Type .* into / Type <redacted> into /'; }
 
-service_for() { # the second device is signed in to the owner's Apple ID
-  local role="$1"
-  [ "$role" = "second" ] && role="owner"
-  printf '%s (%s)' "$KEYCHAIN_SERVICE_PREFIX" "$role"
-}
+service_for() { printf '%s (%s)' "$KEYCHAIN_SERVICE_PREFIX" "$1"; }
 
 # keychain_apple_id <role>: prints the Apple ID stored for the role, or nothing.
 keychain_apple_id() {
@@ -50,7 +43,7 @@ keychain_apple_id() {
 }
 
 usage() {
-  sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -73,10 +66,6 @@ role="$1"; shift
 case "$role" in
   owner) udid="$OWNER_UDID" ;;
   partner) udid="$PARTNER_UDID" ;;
-  second)
-    udid="${SECOND_UDID:-}"
-    [ -n "$udid" ] || die "set SECOND_UDID to the second device's simulator"
-    [ "$udid" != "$PARTNER_UDID" ] || die "SECOND_UDID is the partner simulator" ;;
   *) usage ;;
 esac
 mode="relogin"

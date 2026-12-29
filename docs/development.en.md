@@ -258,55 +258,37 @@ Implementation notes (hard-won):
 
 ## Two Devices of One Apple ID
 
-`Scripts/same-account-smoke.sh` tests what the pairing smoke test can't: your own two
-devices agreeing with each other. The Owner simulator and a second device use one test
-Apple ID, and the Partner simulator watches. It unchecks and rechecks a throwaway calendar
-from either device, the last checked calendar included, and asserts that the other device's
-switch follows, that the partner's copy is cleared and comes back as the same record, and
-that no event gets a second record.
+`Scripts/same-account-smoke.sh` tests what the pairing smoke test can't: your own iPhone and
+Mac agreeing with each other. The Owner simulator and the Mac app use one test Apple ID, and
+the Partner simulator watches. The script unchecks and rechecks a throwaway calendar from
+either device, the last checked calendar included, and asserts that the other device's switch
+follows, that the partner's copy is cleared and comes back as the same record, and that no
+event gets a second record.
 
-Run `Scripts/dev-pairing-smoke.sh` first: the script needs Owner and Partner paired and
-leaves them paired.
-
-```bash
-Scripts/same-account-smoke.sh                       # second device = a third simulator
-SECOND_DEVICE=mac Scripts/same-account-smoke.sh     # second device = the Mac app
-```
-
-**The third simulator** (once): create it, then sign it in to the Owner's Apple ID.
-The password comes from the Owner's Keychain item; type the verification code on the new
-simulator when Apple asks for one.
-
-```bash
-xcrun simctl create "OurDays Owner Second" "iPhone 17"
-SECOND_UDID=<udid> Scripts/sim-icloud-relogin.sh second --signin-only
-```
-
-Don't open OurDays there before the script does. If the app starts before the iCloud
-calendars have arrived, it makes a second `ShareCal` calendar.
-
-**The Mac app** runs in a separate macOS user, never in yours: the app would sync your own
-iCloud and calendars.
+The Mac app runs in a separate macOS user, never in yours: there it would sync your own
+iCloud and calendars. Set that user up once:
 
 1. In System Settings > Users & Groups, add a standard user and log in to it.
-2. Sign it in to the Owner simulator's Apple ID, with iCloud Calendar on, and open Calendar
-   until `ShareCal` shows up.
-3. In your own user, start the script with `SECOND_DEVICE=mac`. It builds the Mac app into
+2. Sign it in to the Owner simulator's Apple ID, with iCloud Calendar on. The simulator stays
+   signed in.
+
+Then, for every run:
+
+1. Run `Scripts/dev-pairing-smoke.sh` first if Owner and Partner aren't paired. The script
+   leaves them paired.
+2. In your own user, start `Scripts/same-account-smoke.sh`. It builds the Mac app into
    `build/mac-dev` and waits for the other user.
-4. In the test user's Terminal, run `Scripts/same-account-mac-agent.sh` by its full path in
-   this checkout, leave it running, and allow calendar access when asked.
+3. In the test user's Terminal, run `Scripts/same-account-mac-agent.sh` by its full path in
+   this checkout and leave it running. The first time, allow calendar access.
 
 The agent opens the app when the script asks. It refuses to run in the user who owns the
-checkout, or on any Apple ID but the Owner's. To use the app by hand there, open
-`build/mac-dev/Build/Products/Debug-maccatalyst/OurDays.app` by its full path; an OurDays in
-Applications is the released version and uses Production.
+checkout, or on any Apple ID but the Owner's, and it waits for the iCloud calendars: an app
+that starts before they arrive makes a second `ShareCal` calendar. To use the app by hand
+there, open `build/mac-dev/Build/Products/Debug-maccatalyst/OurDays.app` by its full path; an
+OurDays in Applications is the released version and uses Production.
 
 Not covered:
 
-- A third simulator is a second *iPhone*. The Mac's own sync rules (it reads your whole zone
-  every time and gives way to the iPhone's records,
-  [decision 0017](plantree/plans/pairing-sync-integrity/decisions/0017-every-device-uploads-own-events.md))
-  run only with `SECOND_DEVICE=mac`.
-- The script flips the calendar's switch in code, so the Settings screen itself is untested.
-- Pushes: every step launches the app and syncs. Simulators receive no CloudKit pushes.
-- Real devices and the Production environment.
+- The Settings screen: the script flips the calendar's switch in code.
+- Pushes: every step launches the app and syncs.
+- Two iPhones of one Apple ID, real iPhones, and the Production environment.

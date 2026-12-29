@@ -103,6 +103,10 @@ enum ShareCalLaunchDiagnosticPolicy {
     /// make the server report real record deletions, which the partner's incremental
     /// read must apply without losing anything else. DEBUG builds only.
     static let hardDeleteOwnTombstonesArgument = "-ShareCalHardDeleteOwnTombstones"
+    /// Syncs, then logs the zone fields of MY MemberProfile next to who is on my share and
+    /// who my partner is, to check that the zone is there only for that one person. DEBUG
+    /// builds only.
+    static let probeOwnZoneArgument = "-ShareCalProbeOwnZone"
     /// Titles the smoke script gives its throwaway events (`<prefix><random number>`). A
     /// run that fails halfway never reaches its own cleanup, so the purge removes them.
     static let leftoverSmokeEventTitlePrefixes = ["Own Comment Event ", "Series Comment Event "]
@@ -119,6 +123,10 @@ enum ShareCalLaunchDiagnosticPolicy {
 
     static func shouldRunStopSharingProbe(arguments: [String]) -> Bool {
         arguments.contains(stopSharingProbeArgument)
+    }
+
+    static func shouldProbeOwnZone(arguments: [String]) -> Bool {
+        arguments.contains(probeOwnZoneArgument)
     }
 
     static func shouldRunSharedReadProbe(arguments: [String]) -> Bool {

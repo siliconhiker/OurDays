@@ -163,6 +163,24 @@ final class ShareCalPrewarm<Value: Sendable> {
     }
 }
 
+/// Waits for work that ignores cancellation, but never longer than `limit`; the work itself
+/// goes on. A task group can't do this: it waits for all of its children.
+enum ShareCalBoundedWait {
+    static func finish(_ work: Task<Void, Never>, within limit: Duration) async {
+        let (ended, continuation) = AsyncStream.makeStream(of: Never.self)
+        Task {
+            await work.value
+            continuation.finish()
+        }
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            continuation.finish()
+        }
+        for await _ in ended {}
+        timer.cancel()
+    }
+}
+
 @MainActor
 enum ShareCalOutgoingSharePrewarm {
     static let shared = ShareCalPrewarm<PreparedCloudShare>()
@@ -1243,7 +1261,8 @@ final class CloudKitCoupleSpaceService {
                 // The report comes first: building the upload record changes `existing`, which
                 // must stay untouched when there is no zone to write.
                 // Never a new record without a nickname: it would break the partner's sync.
-                if let report = OwnZoneReportPolicy.report(for: decision, cloud: cloudZone, now: .now),
+                let report = OwnZoneReportPolicy.report(for: decision, cloud: cloudZone, now: .now)
+                if report != nil || decision == .clear,
                    let record = profileDecision == .upload
                     ? MemberProfileRecordMapper.record(
                         from: profile,
@@ -1297,8 +1316,13 @@ final class CloudKitCoupleSpaceService {
         return MemberProfileSyncResult(newerCloudProfile: nil, zone: zone)
     }
 
-    private func saveOwnZone(_ report: ZoneReport, on record: CKRecord) async throws {
-        MemberProfileRecordMapper.applyZoneReport(report, to: record)
+    /// Nil empties the zone fields.
+    private func saveOwnZone(_ report: ZoneReport?, on record: CKRecord) async throws {
+        if let report {
+            MemberProfileRecordMapper.applyZoneReport(report, to: record)
+        } else {
+            MemberProfileRecordMapper.clearZoneReport(on: record)
+        }
         guard !record.changedKeys().isEmpty else { return }
         cloudKitSharingInfo("saveMemberProfileForSync saving with zone keys=\(record.changedKeys().sorted())")
         _ = try await modifyRecords(
@@ -1308,6 +1332,43 @@ final class CloudKitCoupleSpaceService {
             atomically: false,
             database: privateDatabase
         )
+    }
+
+    /// Takes my zone out of my MemberProfile, so whoever joins my share next doesn't read
+    /// what was meant for the last partner (calendar-ux-fixes decision 0008). The next sync
+    /// would do it too; this only does it sooner. Nothing to clear is not a failure.
+    func clearOwnZoneReport(ownerMemberID: String) async throws {
+        guard !MemberProfileZoneSchemaGate.shared.isRejected else { return }
+        let recordID = CKRecord.ID(
+            recordName: MemberProfileRecordMapper.recordName(ownerMemberID: ownerMemberID),
+            zoneID: zoneID
+        )
+        var mayRetry = true
+        while true {
+            do {
+                guard let record = try await fetchRecordForUpsertIfPresent(with: recordID, database: privateDatabase),
+                      MemberProfileRecordMapper.clearZoneReport(on: record) else { return }
+                try Task.checkCancellation()
+                _ = try await modifyRecords(
+                    saving: [record],
+                    deleting: [],
+                    savePolicy: .ifServerRecordUnchanged,
+                    atomically: false,
+                    database: privateDatabase
+                )
+                cloudKitSharingInfo("clearOwnZoneReport succeeded")
+                return
+            } catch {
+                if CloudKitRecordQueryFailurePolicy.isMissingZone(error)
+                    || CloudKitErrorCodePolicy.contains(.unknownItem, in: error) { return }
+                // Another device of mine changed the record in between: look once more.
+                guard mayRetry, CloudKitErrorCodePolicy.contains(.serverRecordChanged, in: error) else {
+                    cloudKitSharingInfo("clearOwnZoneReport failed error=\(describeCloudKitFailure(error))")
+                    throw error
+                }
+                mayRetry = false
+            }
+        }
     }
 
     @MainActor
@@ -1743,8 +1804,25 @@ final class CloudKitCoupleSpaceService {
     /// Removes the previous partner's records from my private zone so they cannot be
     /// exposed through the next share (see `PartnerScopedDataPolicy`). Deletes the comments
     /// not authored by me and every invitation / history-access-request transport record.
-    /// A missing zone means there is nothing to clean.
+    /// Also takes out the zone I reported for them. Neither part stops the other; the first
+    /// failure is thrown once both ran.
     func purgeExPartnerRecordsFromPrivateZone(currentMemberID: String) async throws {
+        var firstError: Error?
+        do {
+            try await clearOwnZoneReport(ownerMemberID: currentMemberID)
+        } catch {
+            firstError = error
+        }
+        do {
+            try await deleteExPartnerRecordsFromPrivateZone(currentMemberID: currentMemberID)
+        } catch {
+            firstError = firstError ?? error
+        }
+        if let firstError { throw firstError }
+    }
+
+    /// A missing zone means there is nothing to clean.
+    private func deleteExPartnerRecordsFromPrivateZone(currentMemberID: String) async throws {
         let commentRecords: [CKRecord]
         let invitationRecords: [CKRecord]
         do {
@@ -1787,6 +1865,25 @@ final class CloudKitCoupleSpaceService {
     }
 
     #if DEBUG
+    /// Test-harness only (`-ShareCalProbeOwnZone`): the raw zone fields of my MemberProfile.
+    func ownZoneFieldsForProbe(ownerMemberID: String) async -> String {
+        let recordID = CKRecord.ID(
+            recordName: MemberProfileRecordMapper.recordName(ownerMemberID: ownerMemberID),
+            zoneID: zoneID
+        )
+        do {
+            guard let record = try await fetchRecordForUpsertIfPresent(with: recordID, database: privateDatabase) else {
+                return "no MemberProfile"
+            }
+            return MemberProfileRecordMapper.Key.zoneKeys
+                .map { key in "\(key)=\(record[key].map { "\($0)" } ?? "none")" }
+                .joined(separator: " ")
+        } catch {
+            return CloudKitRecordQueryFailurePolicy.isMissingZone(error)
+                ? "no CoupleSpace zone" : "not read (\(describeCloudKitFailure(error)))"
+        }
+    }
+
     /// Test-harness only (`-ShareCalPurgeSmokeTestData`): deletes EVERY comment and
     /// invitation / history-access-request record from my private zone, so a smoke run on
     /// the reused test accounts starts without the threads of earlier runs. Event mirrors

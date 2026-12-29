@@ -882,6 +882,28 @@ final class MemberProfileRecordMapperTests: XCTestCase {
         XCTAssertEqual(MemberProfileRecordMapper.zoneReport(from: record), .stopped(report.identifier))
     }
 
+    func testClearingTheZoneTouchesOnlyTheZoneKeysThatHoldSomething() {
+        let keys = MemberProfileRecordMapper.Key.zoneKeys
+        for filled in [keys, [keys[0]], [keys[1]], []] {
+            let profile = CloudKitMemberProfile(
+                ownerMemberID: "_me", displayName: "Manu", updatedAt: Date(timeIntervalSince1970: 1_800),
+                avatar: MemberAvatar(text: "M")
+            )
+            let record = MemberProfileRecordMapper.record(from: profile, zoneID: CKRecordZone.ID(zoneName: "CoupleSpace"))
+            let others = Dictionary(uniqueKeysWithValues: record.allKeys().map { ($0, "\(record[$0]!)") })
+            if filled.contains(keys[0]) { record[keys[0]] = "Asia/Tokyo" as CKRecordValue }
+            if filled.contains(keys[1]) { record[keys[1]] = Date(timeIntervalSince1970: 9_000) as CKRecordValue }
+            let changedBefore = Set(record.changedKeys())
+
+            XCTAssertEqual(MemberProfileRecordMapper.clearZoneReport(on: record), !filled.isEmpty)
+            for key in keys { XCTAssertNil(record[key]) }
+            XCTAssertEqual(Set(record.changedKeys()).subtracting(changedBefore), [])
+            for key in keys where !filled.contains(key) { XCTAssertFalse(record.changedKeys().contains(key), key) }
+            XCTAssertFalse(MemberProfileRecordMapper.clearZoneReport(on: record))
+            for (key, value) in others { XCTAssertEqual("\(record[key]!)", value, key) }
+        }
+    }
+
     func testSavingTheNicknameNeitherClearsNorTouchesTheZone() {
         let report = ZoneReport(identifier: "Asia/Tokyo", reportedAt: Date(timeIntervalSince1970: 9_000))
         let old = CloudKitMemberProfile(ownerMemberID: "_me", displayName: "Manu", updatedAt: Date(timeIntervalSince1970: 1))
@@ -1402,6 +1424,7 @@ final class ShareCalLaunchDiagnosticPolicyTests: XCTestCase {
             ("-ShareCalSeedCalendarEvent", ShareCalLaunchDiagnosticPolicy.shouldSeedCalendarEvent(arguments:)),
             ("-ShareCalStopICloudSharing", ShareCalLaunchDiagnosticPolicy.shouldRunStopSharingProbe(arguments:)),
             ("-ShareCalSharedReadProbe", ShareCalLaunchDiagnosticPolicy.shouldRunSharedReadProbe(arguments:)),
+            ("-ShareCalProbeOwnZone", ShareCalLaunchDiagnosticPolicy.shouldProbeOwnZone(arguments:)),
         ]
 
         for row in rows {

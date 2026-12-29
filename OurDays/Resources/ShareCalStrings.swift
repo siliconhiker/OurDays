@@ -274,6 +274,10 @@ struct ShareCalStrings {
         text("Time zone sync is off. Your partner can see that it's off and keeps this last zone for now. To keep showing one zone, pick it above.",
              "你已关闭时区同步。对方会看到你关闭了，暂时按最后一次的这个时区显示。想让对方一直看到某个时区，可以在上面选一个固定。")
     }
+    var dualZonesTurnOff: String { text("Turn off time zone sync", "关闭时区同步") }
+    var dualZonesNeedsMutualSharing: String {
+        text("Time zones can sync once you have both shared your calendars.", "双方都共享日历后，才能同步时区。")
+    }
     var dualZonesOwnNotShared: String { text("Not shared", "未同步") }
     var dualZonesNotSharedNote: String {
         text("Your time zone isn't shared with your partner. Turn this on to follow this device and sync it, or pick one time zone by hand.",
@@ -282,6 +286,7 @@ struct ShareCalStrings {
     func dualZonesOwnNote(_ section: OwnZoneSection) -> String? {
         switch section {
         case .unpaired: nil
+        case .awaitingMutualSharing: dualZonesNeedsMutualSharing
         case .following: dualZonesFollowingNote
         case .pinned: dualZonesPinnedNote
         case .stopped: dualZonesStoppedNote

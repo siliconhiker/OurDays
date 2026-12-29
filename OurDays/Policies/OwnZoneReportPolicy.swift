@@ -43,7 +43,8 @@ enum OwnZoneReportPolicy {
     /// what was judged rather than what is true by then.
     struct Input: Equatable {
         let device: String
-        let mode: Mode
+        /// Nil when nothing I set applies to whoever can read my zone now (`effectiveMode`).
+        let mode: Mode?
         /// This sync read my OwnSettings, so a change made on another device is known here.
         let relayConfirmed: Bool
         /// The device zone when this device last settled; nil on a new install.
@@ -66,15 +67,37 @@ enum OwnZoneReportPolicy {
         case refresh
         /// Same zone, marked as no longer shared.
         case stop
+        /// No zone at all: what is there was meant for someone else.
+        case clear
         case keep
         case deferred
+    }
+
+    /// The one person who can read my zone: the partner, once they are the only accepted
+    /// participant of my share. Nil before the pairing is mutual, while anyone else is on
+    /// the share, and when CloudKit doesn't say who the participant is.
+    static func reader(partnerID: String?, acceptedParticipantIDs: [String]) -> String? {
+        guard let partnerID = MemberIDPolicy.normalized(partnerID),
+              Set(MemberIDPolicy.normalizedList(acceptedParticipantIDs)) == [partnerID] else { return nil }
+        return partnerID
+    }
+
+    /// My setting is meant for one person. For anyone else, or nobody, there is none.
+    static func effectiveMode(stored: Mode, grantedTo: String?, reader: String?) -> Mode? {
+        guard let reader, reader == grantedTo else { return nil }
+        return stored
     }
 
     /// Every mode writes only when this sync read my OwnSettings. Otherwise I may have
     /// changed the mode on another device: the two would keep undoing each other, or a
     /// trip I no longer share would be given away.
     static func decide(_ input: Input, cloud: ZoneReport?) -> Decision {
-        switch input.mode {
+        guard let mode = input.mode else {
+            // Judged on every sync, so a zone that slipped back in goes away again.
+            guard cloud != nil else { return .keep }
+            return input.relayConfirmed ? .clear : .deferred
+        }
+        switch mode {
         case .off:
             guard let cloud, !cloud.isStopped else { return .keep }
             return input.relayConfirmed ? .stop : .deferred
@@ -118,7 +141,7 @@ enum OwnZoneReportPolicy {
         case .write(let identifier, _): ZoneReport(identifier: identifier, reportedAt: now)
         case .refresh: cloud.map { ZoneReport(identifier: $0.identifier, reportedAt: now) }
         case .stop: cloud.map { .stopped($0.identifier) }
-        case .keep, .deferred: nil
+        case .clear, .keep, .deferred: nil
         }
     }
 
@@ -158,6 +181,8 @@ enum OwnZoneReportPolicy {
 enum OwnZoneSection: Equatable {
     /// Nobody to share a zone with yet: only this device's zone, and nothing about syncing.
     case unpaired
+    /// Pairing has begun, but the partner isn't yet the one person who can read my zone.
+    case awaitingMutualSharing
     case following
     /// The zone I fixed; my partner can't tell it from following.
     case pinned(String)
@@ -165,19 +190,33 @@ enum OwnZoneSection: Equatable {
     case stopped(last: String)
     case notShared
 
-    init(hasStartedPairing: Bool, mode: OwnZoneReportPolicy.Mode, reportedIdentifier: String?) {
-        guard hasStartedPairing else { self = .unpaired; return }
+    init(pairingStarted: Bool, hasReader: Bool, mode: OwnZoneReportPolicy.Mode?, reportedIdentifier: String?) {
+        guard hasReader else { self = pairingStarted ? .awaitingMutualSharing : .unpaired; return }
         switch mode {
+        case nil: self = .notShared
         case .following: self = .following
         case .pinned(let identifier): self = .pinned(identifier)
         case .off: self = reportedIdentifier.map(OwnZoneSection.stopped(last:)) ?? .notShared
         }
     }
 
+    /// Whether the switch to follow this device is here.
+    var offersSync: Bool {
+        switch self {
+        case .unpaired, .awaitingMutualSharing: false
+        case .following, .pinned, .stopped, .notShared: true
+        }
+    }
+
+    /// A fixed zone leaves the switch off, so it needs its own way to stop sharing.
+    var offersTurnOff: Bool {
+        if case .pinned = self { true } else { false }
+    }
+
     /// Whether I can fix a zone by hand here.
     var offersFixedZone: Bool {
         switch self {
-        case .unpaired, .following: false
+        case .unpaired, .awaitingMutualSharing, .following: false
         case .pinned, .stopped, .notShared: true
         }
     }
@@ -191,7 +230,7 @@ enum OwnZoneSection: Equatable {
     var shownIdentifier: String? {
         switch self {
         case .pinned(let identifier), .stopped(let identifier): identifier
-        case .unpaired, .following, .notShared: nil
+        case .unpaired, .awaitingMutualSharing, .following, .notShared: nil
         }
     }
 }

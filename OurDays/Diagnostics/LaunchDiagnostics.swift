@@ -250,9 +250,32 @@ enum ShareCalLaunchDiagnostics {
                 services: services, settings: settings, modelContext: modelContext
             )
         }
+        #if DEBUG
+        if ShareCalLaunchDiagnosticPolicy.shouldProbeOwnZone(arguments: arguments) {
+            await probeOwnZone(services: services, settings: settings, modelContext: modelContext)
+        }
+        #endif
     }
 
     private static let diag = ShareCalLaunchDiagnosticPolicy.diagnosticLogPrefix
+
+    #if DEBUG
+    private static func probeOwnZone(
+        services: AppServices, settings: SettingsStore, modelContext: ModelContext
+    ) async {
+        await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
+        let zone: String
+        if let cloudKit = services.cloudKitIfAvailable, settings.hasSyncedMemberID {
+            zone = await cloudKit.ownZoneFieldsForProbe(ownerMemberID: settings.currentMemberID)
+        } else {
+            zone = "not read (no CloudKit or no member ID)"
+        }
+        NSLog(
+            "%@ ownZone %@ me=%@ participants=[%@] partner=%@", diag, zone, settings.currentMemberID,
+            settings.outgoingShareParticipantIDs.joined(separator: ","), settings.partnerShareOwnerID ?? "none"
+        )
+    }
+    #endif
 
     /// Share access requests: request (partner), list and approve (owner), in that order.
     private static func runShareAccessRequestDiagnostics(services: AppServices, arguments: [String]) async {

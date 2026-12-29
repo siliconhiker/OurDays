@@ -57,9 +57,11 @@ enum PartnerZoneStatus: Equatable {
 
     enum Reminder: Equatable { case push, shareSheet }
 
-    /// How the partner can be asked to sync; nil when there is no need to.
-    var reminder: Reminder? {
-        switch self {
+    /// How the partner can be asked to sync; nil when there is no need to, and until both
+    /// of us share, when they have no switch to turn on.
+    func reminder(mutualSharing: Bool) -> Reminder? {
+        guard mutualSharing else { return nil }
+        return switch self {
         case .synced, .overridden: nil
         // Their app may be too old for the push, or they never turned following on.
         case .notSynced(.neverReported): .shareSheet

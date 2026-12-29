@@ -82,9 +82,9 @@ private struct DualZoneSettingsView: View {
 
     private var followsDevice: Binding<Bool> {
         Binding {
-            settings.ownZoneFollowsDevice
+            settings.ownZoneMode == .following
         } set: { value in
-            guard revision == settings.calendarDisplayRevision, value != settings.ownZoneFollowsDevice else { return }
+            guard revision == settings.calendarDisplayRevision, value != (settings.ownZoneMode == .following) else { return }
             settings.setOwnZoneMode(value ? .following : .off)
         }
     }
@@ -165,11 +165,11 @@ private struct DualZoneSettingsView: View {
 
     private var ownSection: some View {
         let section = OwnZoneSection(
-            hasStartedPairing: hasStartedPairing, mode: settings.ownZoneMode,
+            pairingStarted: hasStartedPairing, hasReader: settings.hasOwnZoneReader, mode: settings.ownZoneMode,
             reportedIdentifier: settings.ownZoneReportState.reportedIdentifier
         )
         return Section {
-            if section != .unpaired {
+            if section.offersSync {
                 Toggle(strings.dualZonesFollowDevice, isOn: followsDevice)
                     .accessibilityIdentifier("dual-zones-follow-system")
             }
@@ -179,7 +179,7 @@ private struct DualZoneSettingsView: View {
                 NavigationLink {
                     RegionZonePicker(selected: section.fixedIdentifier.flatMap { TimeZone(identifier: $0) }, member: .viewer) { zone in
                         guard revision == settings.calendarDisplayRevision,
-                              zone.identifier != settings.ownZonePin else { return }
+                              settings.ownZoneMode != .pinned(zone.identifier) else { return }
                         settings.setOwnZoneMode(.pinned(zone.identifier))
                     }
                 } label: {
@@ -188,6 +188,15 @@ private struct DualZoneSettingsView: View {
                 }
                 .accessibilityIdentifier("dual-zones-own-pin")
                 LabeledContent(strings.dualZonesThisDevice, value: regionName(viewer))
+                if section.offersTurnOff {
+                    Button(role: .destructive) {
+                        guard revision == settings.calendarDisplayRevision else { return }
+                        settings.setOwnZoneMode(.off)
+                    } label: {
+                        Text(strings.dualZonesTurnOff).foregroundStyle(OurDaysTheme.destructive)
+                    }
+                    .accessibilityIdentifier("dual-zones-turn-off")
+                }
             } else {
                 LabeledContent(strings.dualZonesRegion, value: regionName(viewer))
             }
@@ -250,7 +259,7 @@ private struct DualZoneSettingsView: View {
             }
             .accessibilityIdentifier("dual-zones-restore")
         }
-        switch status.reminder {
+        switch status.reminder(mutualSharing: settings.hasOwnZoneReader) {
         case nil:
             EmptyView()
         case .shareSheet:
@@ -282,7 +291,7 @@ private struct DualZoneSettingsView: View {
                 Text(note)
             }
             if let reminderError, case .notSynced = status {
-                Text(reminderError)
+                Text(reminderError).foregroundStyle(OurDaysTheme.destructive)
             }
         }
     }

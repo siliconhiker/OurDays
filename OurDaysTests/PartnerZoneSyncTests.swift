@@ -84,7 +84,10 @@ final class PartnerZoneStateTests: XCTestCase {
             (.notSynced(.neverReported), .shareSheet),
             (.notSynced(.expired(newYork)), .push), (.notSynced(.stopped(newYork)), .push)
         ]
-        for (status, reminder) in rows { XCTAssertEqual(status.reminder, reminder) }
+        for (status, reminder) in rows {
+            XCTAssertEqual(status.reminder(mutualSharing: true), reminder)
+            XCTAssertNil(status.reminder(mutualSharing: false), "they have no switch to turn on yet")
+        }
     }
 
     func testEveryStatusAndTheZoneShownWithIt() {
@@ -257,7 +260,7 @@ final class OwnZoneReportPolicyTests: XCTestCase {
 
     private func input(
         device: String = "Asia/Shanghai",
-        mode: OwnZoneReportPolicy.Mode = .following,
+        mode: OwnZoneReportPolicy.Mode? = .following,
         relayConfirmed: Bool = true,
         lastSeenDevice: String? = "Asia/Shanghai",
         explicit: Bool = false,
@@ -278,6 +281,13 @@ final class OwnZoneReportPolicyTests: XCTestCase {
 
     func testEveryRuleInOrder() {
         let rows: [(String, OwnZoneReportPolicy.Input, ZoneReport?, OwnZoneReportPolicy.Decision)] = [
+            ("N nothing applies, nothing in the cloud", input(mode: nil, explicit: true, isPhoneInForeground: true), nil, .keep),
+            ("N nothing applies, nothing in the cloud, relay failed", input(mode: nil, relayConfirmed: false), nil, .keep),
+            ("N nothing applies, a report", input(mode: nil), cloud(home), .clear),
+            ("N nothing applies, an old report", input(mode: nil), cloud(away, age: 30 * day), .clear),
+            ("N nothing applies, marked as off", input(mode: nil), .stopped(home), .clear),
+            ("N nothing applies, relay failed", input(mode: nil, relayConfirmed: false), cloud(home), .deferred),
+            ("N nothing applies, marked as off, relay failed", input(mode: nil, relayConfirmed: false), .stopped(home), .deferred),
             ("0a off, nothing in the cloud", input(mode: .off, explicit: true, isPhoneInForeground: true), nil, .keep),
             ("0b off, marked already", input(mode: .off, isPhoneInForeground: true), .stopped(away), .keep),
             ("0b off, marked already, relay failed", input(mode: .off, relayConfirmed: false), .stopped(away), .keep),
@@ -319,6 +329,54 @@ final class OwnZoneReportPolicyTests: XCTestCase {
         }
     }
 
+    func testTheReaderIsThePartnerAloneOnMyShare() {
+        let rows: [(String, String?, [String], String?)] = [
+            ("no partner", nil, ["_a"], nil),
+            ("blank partner", " ", [" "], nil),
+            ("nobody on my share", "_a", [], nil),
+            ("just the partner", "_a", ["_a"], "_a"),
+            ("the partner and someone else", "_a", ["_a", "_b"], nil),
+            ("only someone else", "_a", ["_b"], nil),
+            ("known only by email", "_a", ["a@example.com"], nil),
+            ("spaces around the IDs", " _a ", ["_a\n"], "_a"),
+            ("the partner twice", "_a", ["_a", " _a"], "_a")
+        ]
+        for (name, partner, participants, reader) in rows {
+            XCTAssertEqual(OwnZoneReportPolicy.reader(partnerID: partner, acceptedParticipantIDs: participants), reader, name)
+        }
+    }
+
+    func testMySettingAppliesOnlyToThePersonItWasMadeFor() {
+        func effective(_ grantedTo: String?, _ reader: String?) -> OwnZoneReportPolicy.Mode? {
+            OwnZoneReportPolicy.effectiveMode(stored: .pinned(pin), grantedTo: grantedTo, reader: reader)
+        }
+        XCTAssertEqual(effective("_a", "_a"), .pinned(pin))
+        XCTAssertNil(effective("_a", "_b"))
+        XCTAssertNil(effective("_a", nil))
+        XCTAssertNil(effective(nil, "_a"))
+        XCTAssertNil(effective(nil, nil))
+    }
+
+    func testAFormerPartnerFoundAgainAfterStoppingInApplesPanelGetsNothing() {
+        // Their share is still accepted here, so they are the partner again, but nobody is
+        // on my new share yet and a new person may join it next.
+        let reader = OwnZoneReportPolicy.reader(partnerID: "_a", acceptedParticipantIDs: [])
+        let mode = OwnZoneReportPolicy.effectiveMode(stored: .following, grantedTo: "_a", reader: reader)
+        XCTAssertNil(mode)
+        let judged = input(mode: mode, lastSeenDevice: away, explicit: true, isPhoneInForeground: true)
+        XCTAssertEqual(OwnZoneReportPolicy.decide(judged, cloud: cloud(home)), .clear)
+        XCTAssertEqual(OwnZoneReportPolicy.decide(judged, cloud: nil), .keep)
+    }
+
+    func testClearingForgetsWhatWasSeenButNotAChangeMadeMeanwhile() {
+        let cleared = OwnZoneReportOutcome.settled(cloudAfter: nil, decision: .clear)
+        XCTAssertNil(settle(cleared).reportedIdentifier)
+        XCTAssertFalse(settle(cleared).reportRequested)
+        let changed = settle(cleared, inputsStillCurrent: false)
+        XCTAssertNil(changed.reportedIdentifier)
+        XCTAssertTrue(changed.reportRequested)
+    }
+
     func testForegroundClaimIsLimitedToOnceADayInEitherDirection() {
         func decide(claimed: TimeInterval) -> OwnZoneReportPolicy.Decision {
             OwnZoneReportPolicy.decide(
@@ -339,6 +397,7 @@ final class OwnZoneReportPolicyTests: XCTestCase {
         XCTAssertEqual(OwnZoneReportPolicy.report(for: .refresh, cloud: held, now: now),
                        ZoneReport(identifier: home, reportedAt: now))
         XCTAssertEqual(OwnZoneReportPolicy.report(for: .stop, cloud: held, now: now), .stopped(home))
+        XCTAssertNil(OwnZoneReportPolicy.report(for: .clear, cloud: held, now: now))
         XCTAssertNil(OwnZoneReportPolicy.report(for: .keep, cloud: held, now: now))
         XCTAssertNil(OwnZoneReportPolicy.report(for: .deferred, cloud: held, now: now))
     }
@@ -597,11 +656,26 @@ final class OwnZoneSettingsTests: XCTestCase {
 
     private let time = Date(timeIntervalSince1970: 1_800_000_000.75)
 
+    private func pair(_ store: SettingsStore, with partner: String, participants: [String]? = nil) {
+        store.partnerShareOwnerID = partner
+        store.outgoingShareParticipantIDs = participants ?? [partner]
+    }
+
+    private func pairedStore(_ defaults: UserDefaults? = nil, with partner: String = "_a") -> SettingsStore {
+        let store = SettingsStore(defaults: defaults ?? makeDefaults())
+        pair(store, with: partner)
+        return store
+    }
+
+    private func relayed(_ store: SettingsStore) -> OwnRelayedSettings.OwnZone? {
+        store.relayedSettingsSnapshot(calendars: nil).ownZone
+    }
+
     func testFixingAndFollowingAgainAreStampedCountedAndKept() {
         let defaults = makeDefaults()
-        let store = SettingsStore(defaults: defaults)
-        XCTAssertNil(store.relayedSettingsSnapshot(calendars: nil).ownZone)
-        XCTAssertEqual(store.ownZoneMode, .off)
+        let store = pairedStore(defaults)
+        XCTAssertNil(relayed(store))
+        XCTAssertNil(store.ownZoneMode)
 
         store.setOwnZoneMode(.pinned("Europe/London"), at: time)
         XCTAssertEqual(store.ownZonePinUpdatedAt, Date(timeIntervalSince1970: 1_800_000_000))
@@ -616,7 +690,6 @@ final class OwnZoneSettingsTests: XCTestCase {
 
         let restored = SettingsStore(defaults: defaults)
         XCTAssertEqual(restored.ownZoneMode, .following)
-        XCTAssertNil(restored.ownZonePin)
         XCTAssertEqual(restored.ownZonePinUpdatedAt, store.ownZonePinUpdatedAt)
         XCTAssertEqual(restored.ownZoneReportState, store.ownZoneReportState)
         XCTAssertEqual(restored.ownZoneSyncRequestCount, 0)
@@ -629,15 +702,14 @@ final class OwnZoneSettingsTests: XCTestCase {
         store.setOwnZoneMode(.following, at: time + 120)
         store.setOwnZoneMode(.off, at: time + 120)
         XCTAssertEqual(SettingsStore(defaults: defaults).ownZoneMode, .off)
-        XCTAssertNil(store.ownZonePin)
         XCTAssertFalse(store.ownZoneReportState.reportRequested)
         XCTAssertEqual(store.ownZonePinUpdatedAt, Date(timeIntervalSince1970: 1_800_000_121))
         XCTAssertEqual(store.relayedSettingsSnapshot(calendars: nil).ownZone?.mode, .off, "off is an edit my other devices need")
     }
 
     func testTheSettingFollowsMeAndOverrulesAnOlderRequest() throws {
-        let phone = SettingsStore(defaults: makeDefaults())
-        let mac = SettingsStore(defaults: makeDefaults())
+        let phone = pairedStore()
+        let mac = pairedStore()
         mac.setOwnZoneMode(.following, at: time)
         phone.setOwnZoneMode(.pinned("Europe/London"), at: time + 60)
 
@@ -645,7 +717,7 @@ final class OwnZoneSettingsTests: XCTestCase {
         let relayed = try JSONDecoder().decode(OwnRelayedSettings.self, from: encoded)
         XCTAssertEqual(relayed, phone.relayedSettingsSnapshot(calendars: nil))
         mac.adoptRelayedSettings(relayed, calendars: nil)
-        XCTAssertEqual(mac.ownZonePin, "Europe/London")
+        XCTAssertEqual(mac.ownZoneMode, .pinned("Europe/London"))
         XCTAssertEqual(mac.ownZonePinUpdatedAt, phone.ownZonePinUpdatedAt)
         XCTAssertFalse(mac.ownZoneReportState.reportRequested)
         XCTAssertEqual(mac.ownZoneSyncRequestCount, 1, "a copy from another device is not my edit here")
@@ -674,33 +746,63 @@ final class OwnZoneSettingsTests: XCTestCase {
             (#"{"pinnedIdentifier":"Europe/London","updatedAt":0}"#, .pinned("Europe/London")),
             (#"{"followsDevice":false,"updatedAt":0}"#, .off),
             (#"{"followsDevice":true,"updatedAt":0}"#, .following),
-            (#"{"followsDevice":true,"pinnedIdentifier":"Europe/London","updatedAt":0}"#, .following)
+            (#"{"followsDevice":true,"pinnedIdentifier":"Europe/London","updatedAt":0}"#, .following),
+            (#"{"followsDevice":true,"partnerID":"_a","updatedAt":0}"#, .following)
         ]
         for (json, mode) in rows {
             let zone = try JSONDecoder().decode(OwnRelayedSettings.OwnZone.self, from: Data(json.utf8))
             XCTAssertEqual(zone.mode, mode, json)
             XCTAssertEqual(zone.pinnedIdentifier, mode.pinnedIdentifier, json)
+            XCTAssertEqual(zone.partnerID, json.contains("_a") ? "_a" : nil, json)
             XCTAssertEqual(try JSONDecoder().decode(OwnRelayedSettings.OwnZone.self, from: JSONEncoder().encode(zone)), zone)
         }
         let defaults = makeDefaults()
         defaults.set(true, forKey: "ownZoneFollowsDevice")
         defaults.set("Europe/London", forKey: "ownZonePin")
-        XCTAssertNil(SettingsStore(defaults: defaults).ownZonePin)
+        defaults.set("_a", forKey: "ownZonePartnerID")
+        XCTAssertEqual(pairedStore(defaults).ownZoneMode, .following)
+
+        XCTAssertEqual(OwnRelayedSettings.OwnZone(mode: .off, partnerID: " _a\n", updatedAt: time).partnerID, "_a")
+        XCTAssertNil(OwnRelayedSettings.OwnZone(mode: .off, partnerID: " ", updatedAt: time).partnerID)
+        // A setting that names nobody applies to nobody.
+        let store = pairedStore()
+        var settings = OwnRelayedSettings()
+        settings.ownZone = try JSONDecoder().decode(
+            OwnRelayedSettings.OwnZone.self, from: Data(#"{"followsDevice":true,"updatedAt":0}"#.utf8)
+        )
+        store.adoptRelayedSettings(settings, calendars: nil)
+        XCTAssertNil(store.ownZoneMode)
     }
 
     func testWhatMyOwnSectionShows() {
         let london = "Europe/London", newYork = "America/New_York"
-        for mode in [OwnZoneReportPolicy.Mode.off, .following, .pinned(london)] {
-            XCTAssertEqual(OwnZoneSection(hasStartedPairing: false, mode: mode, reportedIdentifier: newYork), .unpaired)
+        for mode in [nil, OwnZoneReportPolicy.Mode.off, .following, .pinned(london)] {
+            for (started, section) in [(false, OwnZoneSection.unpaired), (true, .awaitingMutualSharing)] {
+                XCTAssertEqual(
+                    OwnZoneSection(pairingStarted: started, hasReader: false, mode: mode, reportedIdentifier: newYork), section
+                )
+            }
         }
-        let rows: [(OwnZoneReportPolicy.Mode, String?, OwnZoneSection)] = [
+        let rows: [(OwnZoneReportPolicy.Mode?, String?, OwnZoneSection)] = [
             (.following, newYork, .following),
             (.pinned(london), newYork, .pinned(london)),
             (.off, newYork, .stopped(last: newYork)),
-            (.off, nil, .notShared)
+            (.off, nil, .notShared),
+            (nil, newYork, .notShared),
+            (nil, nil, .notShared)
         ]
         for (mode, reported, section) in rows {
-            XCTAssertEqual(OwnZoneSection(hasStartedPairing: true, mode: mode, reportedIdentifier: reported), section)
+            XCTAssertEqual(OwnZoneSection(pairingStarted: true, hasReader: true, mode: mode, reportedIdentifier: reported), section)
+        }
+        let offers: [(OwnZoneSection, sync: Bool, fixed: Bool, off: Bool)] = [
+            (.unpaired, false, false, false), (.awaitingMutualSharing, false, false, false),
+            (.following, true, false, false), (.pinned(london), true, true, true),
+            (.stopped(last: newYork), true, true, false), (.notShared, true, true, false)
+        ]
+        for (section, sync, fixed, off) in offers {
+            XCTAssertEqual(section.offersSync, sync, "\(section)")
+            XCTAssertEqual(section.offersFixedZone, fixed, "\(section)")
+            XCTAssertEqual(section.offersTurnOff, off, "\(section)")
         }
         // The picker marks only a fixed zone, though the row shows the last one as well.
         XCTAssertEqual(OwnZoneSection.pinned(london).fixedIdentifier, london)
@@ -709,6 +811,7 @@ final class OwnZoneSettingsTests: XCTestCase {
         for language in AppLanguage.allCases {
             let strings = ShareCalStrings(language: language)
             XCTAssertNil(strings.dualZonesOwnNote(.unpaired))
+            XCTAssertEqual(strings.dualZonesOwnNote(.awaitingMutualSharing), strings.dualZonesNeedsMutualSharing)
             XCTAssertEqual(strings.dualZonesOwnNote(.following), strings.dualZonesFollowingNote)
             XCTAssertEqual(strings.dualZonesOwnNote(.pinned(london)), strings.dualZonesPinnedNote)
             XCTAssertEqual(strings.dualZonesOwnNote(.stopped(last: london)), strings.dualZonesStoppedNote)
@@ -716,12 +819,101 @@ final class OwnZoneSettingsTests: XCTestCase {
         }
     }
 
-    func testAnotherAccountStartsCleanAndUnpairingKeepsTheFixedZone() {
+    func testNothingCanBeSetWithoutSomeoneToShareItWith() {
+        let store = SettingsStore(defaults: makeDefaults())
+        func assertNothingHappens(_ name: String) {
+            store.setOwnZoneMode(.following, at: time)
+            XCTAssertFalse(store.hasOwnZoneReader, name)
+            XCTAssertNil(store.ownZoneMode, name)
+            XCTAssertNil(store.ownZonePinUpdatedAt, name)
+            XCTAssertFalse(store.ownZoneReportState.reportRequested, name)
+            XCTAssertEqual(store.ownZoneSyncRequestCount, 0, name)
+        }
+        assertNothingHappens("not paired")
+        pair(store, with: "_a", participants: [])
+        assertNothingHappens("they haven't joined my share")
+        pair(store, with: "_a", participants: ["_a", "_b"])
+        assertNothingHappens("someone else is on my share")
+        pair(store, with: "_a")
+        XCTAssertTrue(store.hasOwnZoneReader)
+        store.setOwnZoneMode(.following, at: time)
+        XCTAssertEqual(store.ownZoneMode, .following)
+        XCTAssertEqual(relayed(store)?.partnerID, "_a")
+    }
+
+    func testTheSettingWaitsForItsPersonAndNeverMovesToAnother() {
+        let london = OwnZoneReportPolicy.Mode.pinned("Europe/London")
+        let defaults = makeDefaults()
+        let store = pairedStore(defaults)
+        store.setOwnZoneMode(london, at: time)
+        let setForA = relayed(store)
+        XCTAssertEqual(setForA?.partnerID, "_a")
+
+        // What applies changes with who can read it; what my devices relay doesn't.
+        store.outgoingShareParticipantIDs = []
+        XCTAssertNil(store.ownZoneMode)
+        XCTAssertEqual(relayed(store), setForA)
+        store.outgoingShareParticipantIDs = ["_a"]
+        XCTAssertEqual(store.ownZoneMode, london)
+
+        store.ownZoneReportState.reportedIdentifier = "Europe/London"
+        pair(store, with: "_b")
+        XCTAssertNil(store.ownZoneMode)
+        XCTAssertNil(store.ownZoneReportState.reportedIdentifier)
+        XCTAssertEqual(relayed(store), setForA)
+        pair(store, with: "_a")
+        XCTAssertEqual(store.ownZoneMode, london)
+
+        store.clearPairingState()
+        XCTAssertNil(store.ownZoneMode)
+        XCTAssertEqual(relayed(store), setForA, "unpairing is no edit")
+        let relaunched = SettingsStore(defaults: defaults)
+        XCTAssertEqual(relayed(relaunched), setForA)
+        pair(relaunched, with: "_a")
+        XCTAssertEqual(relaunched.ownZoneMode, london)
+
+        // The same zone for the new partner is a choice of its own.
+        pair(relaunched, with: "_b")
+        relaunched.setOwnZoneMode(london, at: time + 60)
+        XCTAssertEqual(relaunched.ownZoneMode, london)
+        XCTAssertEqual(relayed(relaunched)?.partnerID, "_b")
+        pair(relaunched, with: "_a")
+        XCTAssertNil(relaunched.ownZoneMode)
+    }
+
+    func testAskingForASyncChangesNoSetting() {
+        let store = pairedStore()
+        store.setOwnZoneMode(.following, at: time)
+        let zone = relayed(store), state = store.ownZoneReportState
+        store.requestOwnZoneSync()
+        XCTAssertEqual(store.ownZoneSyncRequestCount, 2)
+        XCTAssertEqual(relayed(store), zone)
+        XCTAssertEqual(store.ownZoneReportState, state)
+    }
+
+    func testTwoDevicesChangedInTheSameSecondEndUpAlike() {
+        let phone = pairedStore(), mac = pairedStore()
+        phone.setOwnZoneMode(.following, at: time)
+        mac.setOwnZoneMode(.pinned("Europe/London"), at: time)
+        XCTAssertEqual(phone.ownZonePinUpdatedAt, mac.ownZonePinUpdatedAt)
+
+        var cloud: OwnRelayedSettings?
+        for store in [phone, mac, phone] {
+            let merged = OwnSettingsRelayMergePolicy.merge(local: store.relayedSettingsSnapshot(calendars: nil), cloud: cloud)
+            store.adoptRelayedSettings(merged, calendars: nil)
+            cloud = merged
+        }
+        XCTAssertEqual(relayed(phone), relayed(mac))
+        XCTAssertEqual(mac.ownZoneMode, .following)
+    }
+
+    func testAnotherAccountStartsCleanAndUnpairingKeepsTheSetting() {
         let defaults = makeDefaults()
         let store = SettingsStore(defaults: defaults)
         store.currentMemberID = "_me"
-        store.partnerShareOwnerID = "_partner"
+        pair(store, with: "_partner")
         store.setOwnZoneMode(.pinned("Europe/London"), at: time)
+        let zone = relayed(store)
         store.ownZoneReportState = .init(
             lastSeenDevice: "Asia/Tokyo", reportRequested: true, foregroundClaimAt: time, reportedIdentifier: "Europe/London"
         )
@@ -731,16 +923,17 @@ final class OwnZoneSettingsTests: XCTestCase {
         store.zoneSyncReminderSentAt = time
         store.clearPairingState()
         XCTAssertNil(store.zoneSyncReminderSentAt)
-        XCTAssertEqual(store.ownZonePin, "Europe/London")
+        XCTAssertEqual(relayed(store), zone)
 
         store.zoneSyncReminderSentAt = time
         store.currentMemberID = "_another"
         for settings in [store, SettingsStore(defaults: defaults)] {
-            XCTAssertEqual(settings.ownZoneMode, .off)
+            pair(settings, with: "_partner")
+            XCTAssertNil(settings.ownZoneMode)
             XCTAssertNil(settings.ownZonePinUpdatedAt)
             XCTAssertEqual(settings.ownZoneReportState, .initial)
             XCTAssertNil(settings.zoneSyncReminderSentAt)
-            XCTAssertNil(settings.relayedSettingsSnapshot(calendars: nil).ownZone)
+            XCTAssertNil(relayed(settings))
         }
     }
 }
@@ -798,6 +991,10 @@ final class DualZoneSyncStringsTests: XCTestCase {
 
     func testReminderTextsExistInBothLanguages() {
         let english = ShareCalStrings(language: .english), chinese = ShareCalStrings(language: .chinese)
+        XCTAssertEqual(english.dualZonesTurnOff, "Turn off time zone sync")
+        XCTAssertEqual(chinese.dualZonesTurnOff, "关闭时区同步")
+        XCTAssertTrue(english.dualZonesNeedsMutualSharing.contains("both shared"))
+        XCTAssertTrue(chinese.dualZonesNeedsMutualSharing.contains("双方都共享"))
         XCTAssertEqual(english.notifTimeZoneSyncPushTitle("Yu"), "Yu asked you to sync your time zone")
         XCTAssertEqual(chinese.notifTimeZoneSyncPushTitle("小鱼干"), "小鱼干 提醒你同步时区")
         XCTAssertNotEqual(english.notifTimeZoneSyncPushBody, chinese.notifTimeZoneSyncPushBody)

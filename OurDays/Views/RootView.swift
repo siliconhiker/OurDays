@@ -109,14 +109,9 @@ struct RootView: View {
     var body: some View {
         rootContent
             .directDistributionUpdatePrompt(strings: settings.strings)
-            .onChange(of: settings.ownZoneSyncRequestCount) { _, _ in
-                Task { await requestOwnZoneSync() }
-            }
+            .onChange(of: settings.ownZoneSyncRequestCount) { _, _ in requestOwnZoneSync() }
             .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NSSystemTimeZoneDidChange)) { _ in
-                let identifier = TimeZone.autoupdatingCurrent.identifier
-                guard identifier != seenSystemZoneIdentifier else { return }
-                seenSystemZoneIdentifier = identifier
-                Task { await requestOwnZoneSync() }
+                if noteSystemZoneIfChanged() { requestOwnZoneSync() }
             }
             .task { await requestReviewAtHappyMomentIfNeeded() }
             .onChange(of: comments.count) { _, _ in
@@ -228,9 +223,14 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
             syncAppIconBadge()
+            // The notification may not have reached a suspended app.
+            if noteSystemZoneIfChanged() { needsOwnZoneSync = true }
             Task {
-                await syncPendingOwnZoneIfNeeded()
-                await syncAfterSceneBecameActiveIfNeeded()
+                // That sync did the whole job; only an accepted share still needs its own.
+                let didSync = await syncPendingOwnZoneIfNeeded()
+                if !didSync || ShareCalAcceptedShareSignal.hasPending() {
+                    await syncAfterSceneBecameActiveIfNeeded()
+                }
                 if let cloudKit = services.cloudKitIfAvailable, !hasUnresolvedExistingICloudRecoveryDecision {
                     await ShareAccessRequestSender.adoptApprovedShareIfAny(cloudKit: cloudKit, settings: settings)
                 }
@@ -750,22 +750,35 @@ struct RootView: View {
 
     /// Only a change raises the flag; `syncPendingOwnZoneIfNeeded` only lowers it. Kept
     /// apart so that its several callers can't start each other over and over.
+    /// The flag goes up at once, also in the background, where the sync has to wait.
     @MainActor
-    private func requestOwnZoneSync() async {
-        guard scenePhase == .active, !hasUnresolvedExistingICloudRecoveryDecision else { return }
+    private func requestOwnZoneSync() {
         needsOwnZoneSync = true
-        await syncPendingOwnZoneIfNeeded()
+        Task { await syncPendingOwnZoneIfNeeded() }
+    }
+
+    /// Whether this device's zone is another one than when this was last asked.
+    @MainActor
+    private func noteSystemZoneIfChanged() -> Bool {
+        NSTimeZone.resetSystemTimeZone()
+        let identifier = TimeZone.autoupdatingCurrent.identifier
+        guard identifier != seenSystemZoneIdentifier else { return false }
+        seenSystemZoneIdentifier = identifier
+        return true
     }
 
     /// Runs one sync for a changed zone, now or when the running one ends. Bypasses the
-    /// automatic throttle: my partner should not keep seeing a zone I just hid.
+    /// automatic throttle: my partner should not keep seeing a zone I just hid. Returns
+    /// whether it ran one.
     @MainActor
-    private func syncPendingOwnZoneIfNeeded() async {
+    @discardableResult
+    private func syncPendingOwnZoneIfNeeded() async -> Bool {
         guard needsOwnZoneSync, scenePhase == .active, !hasUnresolvedExistingICloudRecoveryDecision,
-              !isRunningForegroundSync, settings.syncPhase != .syncing else { return }
+              !isRunningForegroundSync, settings.syncPhase != .syncing else { return false }
         needsOwnZoneSync = false
         let didRun = await runForegroundSync(consumingAcceptedShareSignal: false)
         if !didRun { needsOwnZoneSync = true }
+        return didRun
     }
 
     @MainActor

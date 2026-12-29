@@ -159,6 +159,14 @@ enum MemberProfileRecordMapper {
         return didChange
     }
 
+    /// Empties the zone keys that hold something and nothing else. Returns whether any did.
+    @discardableResult
+    static func clearZoneReport(on record: CKRecord) -> Bool {
+        let filled = Key.zoneKeys.filter { record[$0] != nil }
+        for key in filled { record[key] = nil }
+        return !filled.isEmpty
+    }
+
     private static func normalizedRequired(_ value: String) -> String {
         let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmedValue.isEmpty ? value : trimmedValue

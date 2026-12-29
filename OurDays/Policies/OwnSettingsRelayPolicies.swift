@@ -52,15 +52,18 @@ struct OwnRelayedSettings: Codable, Equatable {
     struct OwnZone: Codable, Equatable {
         let followsDevice: Bool
         let pinnedIdentifier: String?
+        /// The partner this was set for; it applies to nobody else.
+        let partnerID: String?
         let updatedAt: Date
 
         var mode: OwnZoneReportPolicy.Mode {
             .init(followsDevice: followsDevice, pinnedIdentifier: pinnedIdentifier)
         }
 
-        init(mode: OwnZoneReportPolicy.Mode, updatedAt: Date) {
+        init(mode: OwnZoneReportPolicy.Mode, partnerID: String?, updatedAt: Date) {
             followsDevice = mode.followsDevice
             pinnedIdentifier = mode.pinnedIdentifier
+            self.partnerID = MemberIDPolicy.normalized(partnerID)
             self.updatedAt = updatedAt
         }
 
@@ -72,6 +75,7 @@ struct OwnRelayedSettings: Codable, Equatable {
                     followsDevice: try values.decodeIfPresent(Bool.self, forKey: .followsDevice) ?? false,
                     pinnedIdentifier: try values.decodeIfPresent(String.self, forKey: .pinnedIdentifier)
                 ),
+                partnerID: try values.decodeIfPresent(String.self, forKey: .partnerID),
                 updatedAt: try values.decode(Date.self, forKey: .updatedAt)
             )
         }
@@ -199,6 +203,14 @@ enum OwnSettingsRelayAdoptionPolicy {
     static func shouldAdopt(relayedAt: Date, localAt: Date?) -> Bool {
         guard let localAt else { return true }
         return relayedAt > localAt
+    }
+
+    /// The merge keeps the cloud copy on a tie, so a different setting from the same second
+    /// is taken here as well; two devices that each kept their own would rewrite the zone
+    /// my partner sees in turns.
+    static func adoptsOwnZone(relayed: OwnRelayedSettings.OwnZone, local: OwnRelayedSettings.OwnZone?) -> Bool {
+        guard let local else { return true }
+        return relayed.updatedAt > local.updatedAt || (relayed.updatedAt == local.updatedAt && relayed != local)
     }
 
     /// A note for the current partner means the user already went through the note and

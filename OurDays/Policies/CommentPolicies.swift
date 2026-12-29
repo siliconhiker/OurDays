@@ -95,7 +95,11 @@ struct EventCommentThreadResolver {
     }
 
     func target(forAnchor anchor: String) -> EventCommentThreadTarget? {
-        if let mirror = mirrorsByID[anchor] { return .mirror(mirror) }
+        if let mirror = mirrorsByID[anchor] {
+            // Its calendar is no longer shared: the thread comes back with the event
+            // (pairing-sync-integrity decision 0026).
+            return mirror.isWithdrawn ? nil : .mirror(mirror)
+        }
         if let invitation = invitationsByID[anchor] { return .invitation(invitation) }
         return nil
     }

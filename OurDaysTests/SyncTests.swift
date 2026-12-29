@@ -1570,6 +1570,52 @@ final class OwnRecordAdoptionPolicyTests: XCTestCase {
             XCTAssertEqual(recKeyByTitle["Home"], expectedHomeKey, "\(label) recreated: Home revives Home tombstone")
             XCTAssertEqual(recKeyByTitle["Work"], expectedWorkKey, "\(label) recreated: Work revives Work tombstone")
         }
+
+        // Rare case: Mac uploaded Work first as `e1:X`, iPhone uploaded Home as `l1:H`,
+        // then both were deleted and recreated with brand-new local eventIdentifiers.
+        // Title matching on tombstones still revives Work -> `e1:X` and Home -> `l1:H`.
+        let workFirstKey = EventMirrorKeyPolicy.defaultRecordName(for: work, ownerMemberID: "_me")
+        let homeSecondKey = EventMirrorKeyPolicy.localOpaqueRecordName(for: home, ownerMemberID: "_me")
+        let swappedTombstones = service.makeMirrors(
+            from: [home, work],
+            selectedCalendarIDs: ["cal-home", "cal-work"],
+            ownerMemberID: "_me",
+            visibility: .fullDetails,
+            keptKeys: [
+                EventMirrorKeyPolicy.makeMirrorKey(for: home): homeSecondKey,
+                EventMirrorKeyPolicy.makeMirrorKey(for: work): workFirstKey
+            ]
+        )
+        for tombstone in swappedTombstones { tombstone.deletedAt = deletedAt }
+        let freshEvents = [
+            calEvent(id: "ev-home-fresh", cal: "cal-home", title: "Home"),
+            calEvent(id: "ev-work-fresh", cal: "cal-work", title: "Work")
+        ]
+        let freshDefaults = EventMirrorKeyPolicy.defaultRecordNames(for: freshEvents, ownerMemberID: "_me")
+        let freshAdoption = OwnRecordAdoptionPolicy.resolve(
+            events: freshEvents,
+            ownerMemberID: "_me",
+            defaultRecordNames: freshDefaults,
+            stableKeys: EventStableKeyPolicy.stableKeys(for: freshEvents),
+            keptKeys: [:],
+            confirmedKeys: [],
+            confirmedTombstoneKeys: [workFirstKey, homeSecondKey],
+            cloudOwnMirrors: swappedTombstones,
+            cloudCoversWholeZone: true,
+            ownCalendarIDs: ["cal-home", "cal-work"],
+            now: defaultNow
+        )
+        let freshMirrors = service.makeMirrors(
+            from: freshEvents,
+            selectedCalendarIDs: ["cal-home", "cal-work"],
+            ownerMemberID: "_me",
+            visibility: .fullDetails,
+            keptKeys: freshAdoption.keptKeys,
+            defaultRecordNames: freshDefaults
+        )
+        let freshByTitle = Dictionary(uniqueKeysWithValues: freshMirrors.map { ($0.sourceCalendarTitle, $0.mirrorKey) })
+        XCTAssertEqual(freshByTitle["Work"], workFirstKey)
+        XCTAssertEqual(freshByTitle["Home"], homeSecondKey)
     }
 }
 
@@ -1669,6 +1715,44 @@ final class OwnSettingsRelayMergePolicyTests: XCTestCase {
         XCTAssertEqual(merged.defaultVisibility?.rawValue, EventVisibility.busyOnly.rawValue)
         XCTAssertEqual(merged.language?.rawValue, AppLanguage.chinese.rawValue)
         XCTAssertTrue(OwnSettingsRelayMergePolicy.needsUpload(merged: merged, cloud: cloud))
+    }
+
+    func testNewerOwnZoneWinsAndFollowingAgainIsAnEdit() {
+        let pinned = OwnRelayedSettings.OwnZone(mode: .pinned("Europe/London"), partnerID: "_a", updatedAt: t1)
+        let following = OwnRelayedSettings.OwnZone(mode: .following, partnerID: "_a", updatedAt: t2)
+        var local = OwnRelayedSettings()
+        local.ownZone = following
+        var cloud = OwnRelayedSettings()
+        cloud.ownZone = pinned
+
+        let merged = OwnSettingsRelayMergePolicy.merge(local: local, cloud: cloud)
+        XCTAssertEqual(merged.ownZone, following)
+        XCTAssertTrue(OwnSettingsRelayMergePolicy.needsUpload(merged: merged, cloud: cloud))
+        XCTAssertEqual(OwnSettingsRelayMergePolicy.merge(local: cloud, cloud: local).ownZone, following)
+        XCTAssertFalse(OwnSettingsRelayMergePolicy.needsUpload(merged: local, cloud: local))
+
+        // An older version of the app rewrote the record without the part it doesn't know.
+        let restored = OwnSettingsRelayMergePolicy.merge(local: local, cloud: .empty)
+        XCTAssertEqual(restored.ownZone, following)
+        XCTAssertTrue(OwnSettingsRelayMergePolicy.needsUpload(merged: restored, cloud: .empty))
+    }
+
+    func testARelayedOwnZoneIsTakenWhenNewerOrDifferentInTheSameSecond() {
+        func zone(_ mode: OwnZoneReportPolicy.Mode, for partner: String = "_a", at date: Date) -> OwnRelayedSettings.OwnZone {
+            .init(mode: mode, partnerID: partner, updatedAt: date)
+        }
+        let local = zone(.following, at: t1)
+        let rows: [(String, OwnRelayedSettings.OwnZone, OwnRelayedSettings.OwnZone?, Bool)] = [
+            ("nothing here", local, nil, true),
+            ("newer", zone(.off, at: t2), local, true),
+            ("older", local, zone(.off, at: t2), false),
+            ("the same", local, local, false),
+            ("same second, another mode", zone(.off, at: t1), local, true),
+            ("same second, another person", zone(.following, for: "_b", at: t1), local, true)
+        ]
+        for (name, relayed, local, adopts) in rows {
+            XCTAssertEqual(OwnSettingsRelayAdoptionPolicy.adoptsOwnZone(relayed: relayed, local: local), adopts, name)
+        }
     }
 
     func testTieKeepsCloudAndNeedsNoWrite() {
@@ -1843,6 +1927,66 @@ final class SettingsStoreRelayTests: XCTestCase {
 
         mac.toggleCalendarSelection("mac-work", isSelected: false)
         XCTAssertNotNil(mac.calendarSelectionUpdatedAt)
+    }
+
+    /// One sync's relay, as `SyncCoordinator.relayOwnSettings` does it. Returns the cloud copy.
+    private func relay(_ store: SettingsStore, _ calendars: [CalendarDescriptor], cloud: OwnRelayedSettings?) -> OwnRelayedSettings {
+        let merged = OwnSettingsRelayMergePolicy.merge(
+            local: store.relayedSettingsSnapshot(calendars: calendars, cloudCalendars: cloud?.calendars),
+            cloud: cloud
+        )
+        store.adoptRelayedSettings(merged, calendars: calendars)
+        store.rememberRelayedCalendars(merged, calendars: calendars)
+        return merged
+    }
+
+    /// Edit times are whole seconds; later edits in a test need a later one.
+    private func toggle(_ store: SettingsStore, _ calendarID: String, _ isSelected: Bool, at seconds: TimeInterval) {
+        store.toggleCalendarSelection(calendarID, isSelected: isSelected)
+        store.calendarSelectionUpdatedAt = Date(timeIntervalSince1970: seconds)
+    }
+
+    func testUncheckingTheLastCalendarReachesMyOtherDevice() {
+        for phoneUnchecks in [true, false] {
+            let phone = makeStore()
+            let mac = makeStore()
+            toggle(phone, "phone-work", true, at: 100)
+            var cloud = relay(phone, iPhoneCalendars, cloud: nil)
+            cloud = relay(mac, macCalendars, cloud: cloud)
+            XCTAssertEqual(mac.selectedCalendarIDs, ["mac-work"])
+
+            if phoneUnchecks {
+                toggle(phone, "phone-work", false, at: 200)
+                cloud = relay(phone, iPhoneCalendars, cloud: cloud)
+                cloud = relay(mac, macCalendars, cloud: cloud)
+            } else {
+                // The iPhone made the selection, so it never adopted one.
+                toggle(mac, "mac-work", false, at: 200)
+                cloud = relay(mac, macCalendars, cloud: cloud)
+                cloud = relay(phone, iPhoneCalendars, cloud: cloud)
+            }
+
+            XCTAssertEqual(cloud.calendars?.references, [], "phoneUnchecks=\(phoneUnchecks)")
+            XCTAssertEqual(phone.selectedCalendarIDs, [], "phoneUnchecks=\(phoneUnchecks)")
+            XCTAssertEqual(mac.selectedCalendarIDs, [], "phoneUnchecks=\(phoneUnchecks)")
+            // Nothing left to say: neither device writes the record again.
+            XCTAssertEqual(relay(phone, iPhoneCalendars, cloud: cloud), cloud)
+            XCTAssertEqual(relay(mac, macCalendars, cloud: cloud), cloud)
+        }
+    }
+
+    func testUncheckingHereKeepsWhatOnlyMyOtherDeviceHas() {
+        let phone = makeStore()
+        toggle(phone, "phone-sharecal", true, at: 100)
+        var cloud = relay(phone, iPhoneCalendars, cloud: nil)
+        // Edited before its first relay, and the iPhone's own calendar isn't on the Mac.
+        let mac = makeStore()
+        toggle(mac, "mac-work", false, at: 200)
+        cloud = relay(mac, macCalendars, cloud: cloud)
+
+        XCTAssertEqual(cloud.calendars?.references, [CalendarReference(sourceTitle: "On My iPhone", title: "ShareCal")])
+        _ = relay(phone, iPhoneCalendars, cloud: cloud)
+        XCTAssertEqual(phone.selectedCalendarIDs, ["phone-sharecal"])
     }
 
     func testNoteForAnotherPartnerIsIgnored() {
@@ -2304,5 +2448,376 @@ final class UnsyncedLocalMigrationPolicyTests: XCTestCase {
         XCTAssertTrue(plan.mirrorKeysToDelete.isEmpty)
         XCTAssertTrue(plan.shadowIDsToDelete.isEmpty)
         XCTAssertTrue(plan.commentKeyRemapping.isEmpty)
+    }
+}
+
+/// Unchecking a calendar (pairing-sync-integrity decision 0026).
+final class CalendarWithdrawalPolicyTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 50_000)
+    private let home = CalendarDescriptor(
+        id: "phone-home", title: "Home", colorHex: "#000000", allowsContentModifications: true, sourceTitle: "iCloud"
+    )
+    private let work = CalendarDescriptor(
+        id: "phone-work", title: "Work", colorHex: "#000000", allowsContentModifications: true, sourceTitle: "iCloud"
+    )
+    /// A second "Home" in the same account: no reference can name either of them.
+    private let otherHome = CalendarDescriptor(
+        id: "phone-home-2", title: "Home", colorHex: "#000000", allowsContentModifications: true, sourceTitle: "iCloud"
+    )
+    private let dinner = ownEvent(id: "dinner", calendar: "phone-home")
+    private let meeting = ownEvent(id: "meeting", calendar: "phone-work", external: "UID-2", title: "Meeting")
+
+    private func shadows(
+        of events: [CalendarSourceEvent],
+        keptKeys: [String: String] = [:],
+        isTombstone: Bool = false
+    ) -> [LocalEventShadow] {
+        let shadows = EventMirrorService().makeShadows(
+            from: events,
+            selectedCalendarIDs: Set(events.map(\.calendarIdentifier)),
+            ownerMemberID: "_me",
+            uploadedAt: Date(timeIntervalSince1970: 10),
+            keptKeys: keptKeys
+        )
+        shadows.forEach { $0.isTombstone = isTombstone }
+        return shadows
+    }
+
+    private func plan(
+        cloud: [EventMirror],
+        generated: [EventMirror] = [],
+        shadows: [LocalEventShadow],
+        shared: Set<String>,
+        calendars: [CalendarDescriptor]? = nil,
+        isDeliberate: Bool = true
+    ) -> CalendarWithdrawalPolicy.Plan {
+        CalendarWithdrawalPolicy.plan(
+            cloudOwnMirrors: cloud,
+            generated: generated,
+            currentKeys: Set(generated.map(\.mirrorKey)),
+            shadows: shadows,
+            sharedCalendarIDs: shared,
+            calendars: calendars ?? [home, work],
+            selectionIsDeliberate: isDeliberate,
+            syncStartedAt: now
+        )
+    }
+
+    func testUncheckedCalendarIsMissedByTheDeletionCheckAndWithdrawn() {
+        let cloud = ownMirrors(of: [dinner, meeting])
+        let uploaded = shadows(of: [dinner, meeting])
+        let generated = ownMirrors(of: [meeting])
+
+        // Why the partner kept seeing them: nothing here counts as deleted.
+        XCTAssertTrue(EventMirrorService().deletedShadows(
+            existingEventKeys: Set(generated.map(\.mirrorKey)),
+            shadows: uploaded,
+            selectedCalendarIDs: ["phone-work"]
+        ).isEmpty)
+
+        let result = plan(cloud: cloud, generated: generated, shadows: uploaded, shared: ["phone-work"])
+        XCTAssertEqual(result.withdrawals.map(\.mirrorKey), [cloud[0].mirrorKey])
+        XCTAssertTrue(result.restorations.isEmpty)
+    }
+
+    func testWithdrawnCopySaysNothingAboutTheEvent() {
+        let mirror = ownMirrors(of: [dinner])[0]
+        mirror.location = "Cafe"
+        mirror.notes = "Bring notes"
+        mirror.urlString = "https://example.com"
+
+        let withdrawn = mirror.withdrawn(at: now)
+        XCTAssertTrue(withdrawn.isWithdrawn)
+        XCTAssertFalse(mirror.isWithdrawn)
+        XCTAssertEqual(withdrawn.title, "Busy")
+        XCTAssertEqual(withdrawn.sourceCalendarTitle, "")
+        XCTAssertNil(withdrawn.location)
+        XCTAssertNil(withdrawn.notes)
+        XCTAssertNil(withdrawn.urlString)
+        XCTAssertEqual(withdrawn.mirrorKey, mirror.mirrorKey)
+        XCTAssertEqual(withdrawn.cloudKitRecordName, mirror.cloudKitRecordName)
+        XCTAssertEqual(withdrawn.stableKey, mirror.stableKey)
+    }
+
+    func testRecordLastWrittenByMyMacIsWithdrawnOnceForACalendarTheSelectionCarries() {
+        let cloud = ownMirrors(of: [dinner])
+        cloud[0].sourceCalendarID = "mac-home"
+
+        XCTAssertEqual(plan(cloud: cloud, shadows: shadows(of: [dinner]), shared: ["phone-work"]).withdrawals.count, 1)
+        // The Mac put it back: it still shares it, so the two don't take turns.
+        XCTAssertTrue(plan(
+            cloud: cloud, shadows: shadows(of: [dinner], isTombstone: true), shared: ["phone-work"]
+        ).withdrawals.isEmpty)
+        // Never seen here: a calendar only the Mac has.
+        XCTAssertTrue(plan(cloud: cloud, shadows: [], shared: ["phone-work"]).withdrawals.isEmpty)
+    }
+
+    func testCalendarTheSelectionCannotNameOnlyTakesBackWhatThisDeviceWroteLast() {
+        let calendars = [home, otherHome, work]
+        let cloud = ownMirrors(of: [dinner])
+        XCTAssertEqual(
+            plan(cloud: cloud, shadows: shadows(of: [dinner]), shared: ["phone-work"], calendars: calendars).withdrawals.count,
+            1
+        )
+        cloud[0].sourceCalendarID = "mac-home"
+        XCTAssertTrue(
+            plan(cloud: cloud, shadows: shadows(of: [dinner]), shared: ["phone-work"], calendars: calendars).withdrawals.isEmpty
+        )
+    }
+
+    func testCalendarGoneFromThisDeviceIsNotUnchecked() {
+        let result = plan(
+            cloud: ownMirrors(of: [dinner]), shadows: shadows(of: [dinner]), shared: ["phone-work"], calendars: [work]
+        )
+        XCTAssertTrue(result.withdrawals.isEmpty)
+        XCTAssertTrue(result.settledShadowKeys.isEmpty)
+    }
+
+    func testReinstallOnlyWithdrawsByASelectionAPersonMade() {
+        let cloud = ownMirrors(of: [dinner])
+        XCTAssertTrue(plan(cloud: cloud, shadows: [], shared: ["sharecal"], isDeliberate: false).withdrawals.isEmpty)
+        XCTAssertEqual(plan(cloud: cloud, shadows: [], shared: ["phone-work"]).withdrawals.count, 1)
+    }
+
+    func testDeviceStillSharingTheEventPutsItBack() {
+        let mine = ownMirrors(of: [dinner])
+        let earlier = [mine[0].withdrawn(at: now.addingTimeInterval(-60))]
+        let result = plan(cloud: earlier, generated: mine, shadows: shadows(of: [dinner]), shared: ["phone-home"])
+        XCTAssertEqual(result.restorations.map(\.title), ["Dinner"])
+        XCTAssertTrue(result.settledShadowKeys.isEmpty)
+
+        // Withdrawn while this sync ran: the unchecking may be on its way here.
+        let justNow = [mine[0].withdrawn(at: now.addingTimeInterval(5))]
+        XCTAssertTrue(plan(
+            cloud: justNow, generated: mine, shadows: shadows(of: [dinner]), shared: ["phone-home"]
+        ).restorations.isEmpty)
+
+        // Deleted on the other device, not withdrawn: stays deleted.
+        let deleted = ownMirrors(of: [dinner])
+        deleted[0].deletedAt = now.addingTimeInterval(-60)
+        XCTAssertTrue(plan(
+            cloud: deleted, generated: mine, shadows: shadows(of: [dinner]), shared: ["phone-home"]
+        ).restorations.isEmpty)
+    }
+
+    func testDeviceThatDidNotWithdrawForgetsItsUploadSoCheckingAgainUploads() {
+        let local = ownMirrors(of: [dinner])
+        let uploaded = shadows(of: [dinner])
+        let withdrawn = [local[0].withdrawn(at: now.addingTimeInterval(-60))]
+
+        let result = plan(cloud: withdrawn, shadows: uploaded, shared: ["phone-work"])
+        XCTAssertEqual(result.settledShadowKeys, [local[0].mirrorKey])
+        XCTAssertEqual(result.settledMirrors.map(\.mirrorKey), [local[0].mirrorKey])
+        // Also once the 30 days are over and the record itself is gone.
+        XCTAssertEqual(plan(cloud: [], shadows: uploaded, shared: ["phone-work"]).settledShadowKeys, [local[0].mirrorKey])
+
+        XCTAssertEqual(CloudKitMirrorSyncPolicy.mirrorsNeedingUpload(
+            local,
+            activeShadows: shadows(of: [dinner]),
+            existingShadows: shadows(of: [dinner], isTombstone: true),
+            existingLocalMirrors: withdrawn
+        ).count, 1)
+    }
+
+    func testMovedEventFindsItsRecordWhenItsCalendarIsCheckedAgain() {
+        let oldKey = EventMirrorKeyPolicy.makeMirrorKey(for: dinner)
+        let moved = ownEvent(id: "dinner", calendar: "phone-home", start: 9_000)
+        let movedKey = EventMirrorKeyPolicy.makeMirrorKey(for: moved)
+        let kept = [movedKey: oldKey]
+        let gone = shadows(of: [moved], keptKeys: kept, isTombstone: true)
+        let live = ownMirrors(of: [moved], keptKeys: kept)
+
+        XCTAssertEqual(
+            EventMirrorKeyPolicy.keptKeysForRescheduledEvents(
+                [moved],
+                existingShadows: gone,
+                existingMirrors: [live[0].withdrawn(at: now)],
+                defaultRecordNames: EventMirrorKeyPolicy.defaultRecordNames(for: [moved], ownerMemberID: "_me")
+            ),
+            kept
+        )
+        // A regular deleted event moved to a different time is not revived.
+        let movedLater = ownEvent(id: "dinner", calendar: "phone-home", start: 18_000)
+        live[0].deletedAt = now
+        XCTAssertTrue(EventMirrorKeyPolicy.keptKeysForRescheduledEvents(
+            [movedLater],
+            existingShadows: gone,
+            existingMirrors: live,
+            defaultRecordNames: EventMirrorKeyPolicy.defaultRecordNames(for: [movedLater], ownerMemberID: "_me")
+        ).isEmpty, "a deleted event moved to a new time is still not reused")
+    }
+
+    func testMyOtherDeviceTakesAWithdrawnRecordBackInsteadOfHoldingTheEvent() {
+        let macEvent = ownEvent(id: "mac-dinner", calendar: "mac-home")
+        let macLocal = EventMirrorKeyPolicy.makeMirrorKey(for: macEvent)
+        let withdrawnOpaque = ownMirrors(of: [dinner])[0].withdrawn(at: now)
+        let withdrawnLegacy = ownMirrors(
+            of: [dinner],
+            keptKeys: [EventMirrorKeyPolicy.makeMirrorKey(for: dinner): EventMirrorKeyPolicy.makeMirrorKey(for: dinner)]
+        )[0].withdrawn(at: now)
+
+        // Opaque `e1:` withdrawn record: Mac derives the exact same `e1:` default, is
+        // never held for 72h, and uploads immediately (`adoptedKeys` empty).
+        for wholeZone in [true, false] {
+            let opaqueResult = OwnRecordAdoptionPolicy.resolve(
+                events: [macEvent],
+                ownerMemberID: "_me",
+                stableKeys: EventStableKeyPolicy.stableKeys(for: [macEvent]),
+                keptKeys: [:],
+                confirmedKeys: [],
+                cloudOwnMirrors: [withdrawnOpaque],
+                cloudCoversWholeZone: wholeZone,
+                ownCalendarIDs: ["mac-home"],
+                now: now.addingTimeInterval(60)
+            )
+            XCTAssertTrue(opaqueResult.heldKeys.isEmpty)
+            XCTAssertTrue(opaqueResult.adoptedKeys.isEmpty, "the withdrawn copy must be written over")
+            XCTAssertEqual(
+                EventMirrorKeyPolicy.mirrorKey(for: macEvent, ownerMemberID: "_me", keptKeys: opaqueResult.keptKeys),
+                withdrawnOpaque.mirrorKey
+            )
+
+            // Legacy `cal:ev:epoch` withdrawn record: adopted via `keptKeys`, never held.
+            let legacyResult = OwnRecordAdoptionPolicy.resolve(
+                events: [macEvent],
+                ownerMemberID: "_me",
+                stableKeys: EventStableKeyPolicy.stableKeys(for: [macEvent]),
+                keptKeys: [:],
+                confirmedKeys: [],
+                cloudOwnMirrors: [withdrawnLegacy],
+                cloudCoversWholeZone: wholeZone,
+                ownCalendarIDs: ["mac-home"],
+                now: now.addingTimeInterval(60)
+            )
+            XCTAssertEqual(legacyResult.keptKeys, [macLocal: withdrawnLegacy.mirrorKey])
+            XCTAssertTrue(legacyResult.heldKeys.isEmpty)
+            XCTAssertTrue(legacyResult.adoptedKeys.isEmpty)
+        }
+    }
+
+    func testRecheckingWorkCalendarReclaimsWithdrawnRecordWithoutStealingLiveHomeRecord() {
+        let service = EventMirrorService()
+        func calEvent(id: String, cal: String, title: String) -> CalendarSourceEvent {
+            CalendarSourceEvent(
+                eventIdentifier: id,
+                calendarIdentifier: cal,
+                calendarTitle: title,
+                calendarColorHex: title == "Home" ? "#3A86FF" : "#FF2D55",
+                startDate: Date(timeIntervalSince1970: 1_800),
+                endDate: Date(timeIntervalSince1970: 3_600),
+                occurrenceStartDate: Date(timeIntervalSince1970: 1_800),
+                isAllDay: false,
+                timeZoneIdentifier: "Asia/Shanghai",
+                title: "Dinner",
+                location: nil,
+                notes: nil,
+                url: nil,
+                externalIdentifier: "UID-WITHDRAWN-WORK"
+            )
+        }
+
+        let phoneHome = calEvent(id: "p-home", cal: "phone-home", title: "Home")
+        let phoneWork = calEvent(id: "p-work", cal: "phone-work", title: "Work")
+        let initial = service.makeMirrors(
+            from: [phoneHome, phoneWork],
+            selectedCalendarIDs: ["phone-home", "phone-work"],
+            ownerMemberID: "_me",
+            visibility: .fullDetails
+        )
+        let homeLive = initial[0]
+        let workWithdrawn = initial[1].withdrawn(at: now) // sourceCalendarTitle == ""
+        XCTAssertEqual(workWithdrawn.sourceCalendarTitle, "")
+
+        // 1. Mac ONLY shares Work and re-checks it (even with NO shadow) 1 hour later:
+        //    must reclaim `workWithdrawn`, NOT steal `homeLive` and NOT hold for 72h.
+        let macWork = calEvent(id: "m-work", cal: "mac-work", title: "Work")
+        let macOnly = OwnRecordAdoptionPolicy.resolve(
+            events: [macWork],
+            ownerMemberID: "_me",
+            stableKeys: EventStableKeyPolicy.stableKeys(for: [macWork]),
+            keptKeys: [:],
+            confirmedKeys: [],
+            cloudOwnMirrors: [homeLive, workWithdrawn],
+            cloudCoversWholeZone: true,
+            ownCalendarIDs: ["mac-work"],
+            now: now.addingTimeInterval(3_600)
+        )
+        XCTAssertTrue(macOnly.heldKeys.isEmpty)
+        XCTAssertTrue(macOnly.adoptedKeys.isEmpty, "revived withdrawn record must upload immediately")
+        XCTAssertEqual(
+            EventMirrorKeyPolicy.mirrorKey(for: macWork, ownerMemberID: "_me", keptKeys: macOnly.keptKeys),
+            workWithdrawn.mirrorKey
+        )
+
+        // 2. iPhone re-checks Work while Home stays live: Home keeps `homeLive`, Work
+        //    reclaims `workWithdrawn`.
+        let phoneBoth = OwnRecordAdoptionPolicy.resolve(
+            events: [phoneHome, phoneWork],
+            ownerMemberID: "_me",
+            stableKeys: EventStableKeyPolicy.stableKeys(for: [phoneHome, phoneWork]),
+            keptKeys: [:],
+            confirmedKeys: [homeLive.mirrorKey],
+            cloudOwnMirrors: [homeLive, workWithdrawn],
+            cloudCoversWholeZone: true,
+            ownCalendarIDs: ["phone-home", "phone-work"],
+            now: now.addingTimeInterval(3_600)
+        )
+        let defaults = EventMirrorKeyPolicy.defaultRecordNames(for: [phoneHome, phoneWork], ownerMemberID: "_me")
+        XCTAssertEqual(
+            EventMirrorKeyPolicy.mirrorKey(for: phoneHome, ownerMemberID: "_me", keptKeys: phoneBoth.keptKeys, defaultRecordNames: defaults),
+            homeLive.mirrorKey
+        )
+        XCTAssertEqual(
+            EventMirrorKeyPolicy.mirrorKey(for: phoneWork, ownerMemberID: "_me", keptKeys: phoneBoth.keptKeys, defaultRecordNames: defaults),
+            workWithdrawn.mirrorKey
+        )
+        XCTAssertTrue(phoneBoth.heldKeys.isEmpty)
+
+        // 3. Both Home and Work were withdrawn, then both re-checked on a second device
+        //    with no shadows: calendarColorHex pairs each back to its own withdrawn record.
+        let bothWithdrawn = [homeLive.withdrawn(at: now), workWithdrawn]
+        let macHome = calEvent(id: "m-home", cal: "mac-home", title: "Home")
+        let bothRechecked = OwnRecordAdoptionPolicy.resolve(
+            events: [macHome, macWork],
+            ownerMemberID: "_me",
+            stableKeys: EventStableKeyPolicy.stableKeys(for: [macHome, macWork]),
+            keptKeys: [:],
+            confirmedKeys: [],
+            cloudOwnMirrors: bothWithdrawn,
+            cloudCoversWholeZone: true,
+            ownCalendarIDs: ["mac-home", "mac-work"],
+            now: now.addingTimeInterval(3_600)
+        )
+        let macDefaults = EventMirrorKeyPolicy.defaultRecordNames(for: [macHome, macWork], ownerMemberID: "_me")
+        XCTAssertEqual(
+            EventMirrorKeyPolicy.mirrorKey(for: macHome, ownerMemberID: "_me", keptKeys: bothRechecked.keptKeys, defaultRecordNames: macDefaults),
+            homeLive.mirrorKey
+        )
+        XCTAssertEqual(
+            EventMirrorKeyPolicy.mirrorKey(for: macWork, ownerMemberID: "_me", keptKeys: bothRechecked.keptKeys, defaultRecordNames: macDefaults),
+            workWithdrawn.mirrorKey
+        )
+        XCTAssertTrue(bothRechecked.heldKeys.isEmpty)
+        XCTAssertTrue(bothRechecked.adoptedKeys.isEmpty)
+    }
+
+    func testRelayedSelectionLeavesUnnamedCalendarsCheckedAndFollowsAnUnchecking() {
+        func adopted(_ references: [CalendarReference], local: Set<String>, previous: Set<CalendarReference>) -> Set<String>? {
+            OwnSettingsRelayAdoptionPolicy.calendarSelection(
+                relayed: .init(references: references, updatedAt: now),
+                calendars: [home, otherHome, work],
+                localSelection: local,
+                previousReferences: previous
+            )
+        }
+        let workReference = CalendarReference(sourceTitle: "iCloud", title: "Work")
+        let elsewhere = CalendarReference(sourceTitle: "On My iPhone", title: "ShareCal")
+
+        XCTAssertEqual(adopted([workReference], local: ["phone-home"], previous: []), ["phone-work", "phone-home"])
+        XCTAssertEqual(
+            adopted([elsewhere], local: ["phone-home", "phone-work"], previous: [elsewhere, workReference]),
+            ["phone-home"]
+        )
+        XCTAssertNil(adopted([elsewhere], local: ["phone-work"], previous: [elsewhere]), "never relayed, so never unchecked")
     }
 }

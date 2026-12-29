@@ -26,11 +26,11 @@ Source files under `OurDays/` follow a strict one-way dependency graph: **App �
 xcodebuild -project OurDays.xcodeproj -scheme OurDays \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 
-# Run all 503 unit tests on iOS Simulator
+# Run all 587 unit tests on iOS Simulator
 xcodebuild -project OurDays.xcodeproj -scheme OurDaysTests \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
 
-# Run all 503 unit tests directly on Mac Catalyst (no simulator boot; matches PR CI)
+# Run all 587 unit tests directly on Mac Catalyst (no simulator boot; matches PR CI)
 xcodebuild -project OurDays.xcodeproj -scheme OurDaysTests \
   -destination 'platform=macOS,variant=Mac Catalyst' test
 
@@ -40,7 +40,7 @@ xcodebuild -project OurDays.xcodeproj -scheme OurDaysTests \
   -only-testing:OurDaysTests/TwoPersonPairingPolicyTests test
 ```
 
-- **Unit tests (`OurDaysTests/`, 9 files, 503 tests)**: test Policies, mappers, models, and strings without mocking CloudKit. Because PR CI runs `OurDaysTests` on Mac Catalyst, all test and non-UI sources must compile cleanly for Catalyst.
+- **Unit tests (`OurDaysTests/`, 11 files, 587 tests)**: test Policies, mappers, models, and strings without mocking CloudKit. Because PR CI runs `OurDaysTests` on Mac Catalyst, all test and non-UI sources must compile cleanly for Catalyst.
 - **UI tests (`OurDaysUITests/`, 7 tests)**:
   - `OurDaysUITests.swift` (6 tests): 3 standalone tests (`testLaunches`, `testSwipingContentAreaChangesSelectedDate`, `testFirstLaunchGuidanceNavigatesToCalendarSettings`) run in CI; 3 paired-simulator tests (`testPairedPartnerCalendarShowsOwnerEvent`, `testPairedPartnerCanOpenJointEventCommentThread`, `testOwnOrdinaryEventShowsPartnerCommentAndReply`) self-skip outside `Scripts/dev-pairing-smoke.sh`.
   - `SimulatorICloudSignInTests.swift` (1 test): unattended Settings UI automation driven exclusively by `Scripts/sim-icloud-relogin.sh`; self-skips during normal test runs and CI.
@@ -48,8 +48,9 @@ xcodebuild -project OurDays.xcodeproj -scheme OurDaysTests \
 ## CI Behavior (`.github/workflows/ios-ci.yml`)
 
 - **Docs-only changes** (`**.md`, `docs/**`, `LICENSE`) are skipped via `paths-ignore` and do not start a macOS runner.
-- **Pull requests targeting `main`**: runs two jobs in parallel on `macos-15` — `OurDaysTests` on Mac Catalyst (503 unit tests) and an unsigned universal (`arm64 x86_64`) Release Mac Catalyst build of `OurDays`.
-- **Pushes to `main` & manual `workflow_dispatch`**: creates and boots an iOS Simulator, runs `OurDays` (all 503 unit tests + the 3 CI-runnable UI tests, with `-retry-tests-on-failure -test-iterations 3`), alongside the universal Release Mac Catalyst build. Two-simulator CloudKit smoke tests require signed-in iCloud accounts and run locally only.
+- **Pull requests targeting `main`**: runs on one `macos-15` machine, one after the other — `OurDaysTests` on Mac Catalyst (587 unit tests), then an unsigned universal (`arm64 x86_64`) Release Mac Catalyst build of `OurDays`.
+- **Pushes to `main` & manual `workflow_dispatch`**: creates and boots an iOS Simulator, runs `OurDays` (all 587 unit tests + the 3 CI-runnable UI tests, with `-retry-tests-on-failure -test-iterations 3`), then the universal Release Mac Catalyst build on the same machine. Two-simulator CloudKit smoke tests require signed-in iCloud accounts and run locally only.
+- **Automatic rerun when no Mac was free (`.github/workflows/rerun-unstarted-ci.yml`)**: GitHub cancels a job that gets no macOS machine within 15 minutes; this Linux job then reruns it, at most twice. It leaves alone real test or build failures, runs with a newer commit, and runs cancelled by hand.
 
 ## Simulator Test Devices
 
@@ -235,6 +236,12 @@ Implementation notes (hard-won):
   (DEBUG builds only): it deletes every comment and invitation record in that account's
   own private zone and the throwaway events (`Own Comment Event <n>`,
   `Series Comment Event <n>`) a failed run left in the `ShareCal` calendar.
+- Step 9e creates a throwaway `OurDays Smoke Calendar` on the owner (DEBUG only;
+  removed at the end, and by `-ShareCalPurgeSmokeTestData` when a run stops halfway)
+  and checks, unchecks and rechecks it. It asserts that the title, location and notes
+  are gone from the cloud and from the partner's copy, that another checked calendar
+  keeps its events, and that rechecking brings back the same record with both sides'
+  comments.
 - A deleted event or comment is a `deletedAt` write, so it reaches the partner as a
   changed record. Step 11b launches the owner with `-ShareCalHardDeleteOwnTombstones`
   (DEBUG builds only) to delete its tombstoned event records for real, then checks that

@@ -301,8 +301,9 @@ LEFT="$(twins_are "twins-deleted" probe-single 1)"
 # ---------- 7. Clean up ----------
 log "Owner: removing the throwaway calendars and event..."
 launch_app "$OWNER_UDID" "same-cleanup-owner" -ShareCalRemoveSmokeCalendar \
-  -ShareCalDeleteCalendarEventTitled "$OTHER_TITLE"
+  -ShareCalDeleteCalendarEventTitled "$OTHER_TITLE" -ShareCalForceSync
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag removeSmokeCalendar succeeded count=2" $DIAG_TIMEOUT "owner removes the calendar" >/dev/null
+wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "owner syncs the cleanup" >/dev/null
 for udid in "$OWNER_UDID" "$PARTNER_UDID"; do xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true; done
 launch_mac_app quit
 

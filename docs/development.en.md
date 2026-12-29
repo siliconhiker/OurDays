@@ -315,7 +315,9 @@ unchecked on the old version are withdrawn; and that two clocks are on while nob
 
 `Scripts/zone-change-smoke.sh` turns on "follow the system zone" and changes the zone with the app
 open, in the background and closed. It asserts that the app notices by itself and reports the zone
-once, that the partner shows it, and that a fixed zone or a switched-off one stays as it is. It
+once, that the partner shows it, that a joint event on the screen changes to its time in the new
+zone (read from the picture: the accessibility label can be right while the picture is still old),
+and that a fixed zone or a switched-off one stays as it is. It
 never touches the Mac's time zone: the `TZ` environment variable moves this one app process, because
 Foundation looks there first when it reads the system zone. So everything from that read on is the
 real thing; how iOS itself changes the zone is not covered.

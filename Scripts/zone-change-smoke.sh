@@ -128,7 +128,22 @@ in_background() {
 in_background "background-short" Europe/London without 30
 in_background "background-long" Asia/Tokyo with 90
 
-# ---------- 5. A fixed zone and a switch that is off stay as they are ----------
+# ---------- 5. A joint event on the screen says its new time ----------
+log "Both have a joint event today..."
+launch_app "$OWNER_UDID" "zone-invite" -ShareCalSeedInvitation
+wait_for_console "$CONSOLE_LOG" "ShareCalDiag seedInvitation succeeded" $DIAG_TIMEOUT "Owner invites" >/dev/null
+launch_app "$PARTNER_UDID" "zone-accept" -ShareCalAcceptInvitation
+wait_for_console "$CONSOLE_LOG" "ShareCalDiag acceptInvitation succeeded" $DIAG_TIMEOUT "Partner accepts" >/dev/null
+log "Owner has it on the screen and lands in New York..."
+rm -rf "${SHOTS:?}/joint-event"
+MOVED=0
+TEST_RUNNER_SHARECAL_SMOKE_NAME=SmokeOwner TEST_RUNNER_SHARECAL_SMOKE_MOVE_TO=America/New_York \
+  run_ui_test "$OWNER_UDID" testJointEventsSayTheTimeOfTheNewZone "$DERIVED/joint-event.xcresult" && MOVED=1
+xcrun xcresulttool export attachments --path "$DERIVED/joint-event.xcresult" --output-path "$SHOTS/joint-event" >/dev/null || true
+[ "$MOVED" = 1 ] || fail "a joint event still says the time of the old zone, or the test could not read it (screenshots in $SHOTS/joint-event)"
+log "Owner: the joint event says its New York time ✓"
+
+# ---------- 6. A fixed zone and a switch that is off stay as they are ----------
 log "Owner fixes Paris, then travels..."
 zone_line "$OWNER_UDID" "pin" -ShareCalSetOwnZone Europe/Paris >/dev/null
 BEFORE="$(zone_line "$OWNER_UDID" "pin-here" | zone_in_cloud)"
@@ -142,7 +157,7 @@ AFTER="$(SIMCTL_CHILD_TZ=America/New_York zone_line "$OWNER_UDID" "off-away" | z
 [ -n "$BEFORE" ] && [ "$AFTER" = "$BEFORE" ] || fail "off: '$BEFORE' became '$AFTER'"
 partner_shows "off" "stopped:Europe/Paris"
 
-# ---------- 6. Clean up ----------
+# ---------- 7. Clean up ----------
 zone_line "$PARTNER_UDID" "cleanup" -ShareCalSetOwnZone off >/dev/null
 for udid in "$OWNER_UDID" "$PARTNER_UDID"; do xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true; done
-log "✅ PASS: a phone that follows the system zone reports a new one by itself, once, whether the app was open, closed or in the background, the partner shows it, the day view shows both clocks on both sides, and neither a fixed zone nor a switched-off one travels along."
+log "✅ PASS: a phone that follows the system zone reports a new one by itself, once, whether the app was open, closed or in the background, the partner shows it, the day view shows both clocks on both sides, a joint event on the screen says its new time, and neither a fixed zone nor a switched-off one travels along."

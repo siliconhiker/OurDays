@@ -264,12 +264,78 @@ final class CalendarAccessService {
     /// Test-harness only: a fresh throwaway calendar with one event in it.
     func createSmokeCalendar(eventTitle: String, now: Date = .now) throws -> CalendarDescriptor {
         try removeSmokeCalendar()
+        return try addSmokeCalendar(
+            eventTitle: eventTitle, color: .systemTeal,
+            notes: ShareCalLaunchDiagnosticPolicy.smokeCalendarEventNotes, now: now
+        )
+    }
+
+    /// Test-harness only: two throwaway calendars of one name, like a "Family" in iCloud and
+    /// another in Google, with the same invitation in both.
+    func createTwinCalendars(eventTitle: String, now: Date = .now) throws -> [CalendarDescriptor] {
+        try removeSmokeCalendar()
+        let notes = ShareCalLaunchDiagnosticPolicy.smokeUIDPrefix + UUID().uuidString
+        return try [UIColor.systemTeal, .systemOrange].map {
+            try addSmokeCalendar(eventTitle: eventTitle, color: $0, notes: notes, now: now)
+        }
+    }
+
+    enum TwinsSpread { case sameTime, hourApart, single }
+
+    /// Test-harness only: waits until iCloud Calendar has the twins on this device as another
+    /// one left them. Returns their calendars.
+    func waitForTwins(eventTitle: String, _ spread: TwinsSpread, timeout: TimeInterval) async -> [CalendarDescriptor]? {
+        let deadline = Date.now.addingTimeInterval(timeout)
+        while true {
+            eventStore.refreshSourcesIfNecessary()
+            let calendars = smokeEKCalendars()
+            let starts = twinEvents(titled: eventTitle).compactMap(\.startDate)
+            let isThere = switch spread {
+            case .sameTime: starts.count == 2 && starts[0] == starts[1]
+            case .hourApart: starts.count == 2 && starts[1].timeIntervalSince(starts[0]) == 60 * 60
+            case .single: starts.count == 1
+            }
+            if isThere, calendars.count == 2 { return calendars.map(descriptor(from:)) }
+            guard Date.now < deadline else { return nil }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    func moveOneTwinOneHourLater(titled title: String) throws {
+        guard let event = twinEvents(titled: title).first else { return }
+        event.startDate = event.startDate.addingTimeInterval(60 * 60)
+        event.endDate = event.endDate.addingTimeInterval(60 * 60)
+        try eventStore.save(event, span: .thisEvent, commit: true)
+    }
+
+    func deleteEarlierTwin(titled title: String) throws {
+        guard let event = twinEvents(titled: title).first else { return }
+        try eventStore.remove(event, span: .thisEvent, commit: true)
+    }
+
+    private func twinEvents(titled title: String) -> [EKEvent] {
+        let calendars = smokeEKCalendars()
+        // No calendars would mean every calendar.
+        guard !calendars.isEmpty else { return [] }
+        let predicate = eventStore.predicateForEvents(
+            withStart: .now.addingTimeInterval(-2 * 24 * 60 * 60),
+            end: .now.addingTimeInterval(2 * 24 * 60 * 60),
+            calendars: calendars
+        )
+        return eventStore.events(matching: predicate)
+            .filter { $0.title == title }
+            .sorted { $0.startDate < $1.startDate }
+    }
+
+    private func addSmokeCalendar(
+        eventTitle: String, color: UIColor, notes: String, now: Date
+    ) throws -> CalendarDescriptor {
         guard let source = writableCalendarSource() else {
             throw CalendarAccessError.noWritableCalendarSource
         }
         let calendar = EKCalendar(for: .event, eventStore: eventStore)
         calendar.title = ShareCalLaunchDiagnosticPolicy.smokeCalendarTitle
-        calendar.cgColor = UIColor.systemTeal.cgColor
+        calendar.cgColor = color.cgColor
         calendar.source = source
         try eventStore.saveCalendar(calendar, commit: true)
 
@@ -279,7 +345,7 @@ final class CalendarAccessService {
         event.startDate = draft.startDate
         event.endDate = draft.endDate
         event.location = ShareCalLaunchDiagnosticPolicy.smokeCalendarEventLocation
-        event.notes = ShareCalLaunchDiagnosticPolicy.smokeCalendarEventNotes
+        event.notes = notes
         event.calendar = calendar
         try eventStore.save(event, span: .thisEvent, commit: true)
         return descriptor(from: calendar)
@@ -359,10 +425,17 @@ final class CalendarAccessService {
                 notes: event.notes,
                 url: event.url,
                 isRecurring: event.hasRecurrenceRules,
-                externalIdentifier: event.calendarItemExternalIdentifier,
+                externalIdentifier: Self.externalIdentifier(of: event),
                 isDetached: event.isDetached
             )
         }
+    }
+
+    private static func externalIdentifier(of event: EKEvent) -> String? {
+        #if DEBUG
+        if let smokeUID = ShareCalLaunchDiagnosticPolicy.smokeUID(inNotes: event.notes) { return smokeUID }
+        #endif
+        return event.calendarItemExternalIdentifier
     }
 
     func localEventExists(for invitation: EventInvitation) -> Bool {

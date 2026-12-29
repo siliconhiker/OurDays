@@ -253,11 +253,53 @@ log "Zone: the Mac turns it off..."
 zone_line "$MAC" "zone-off" -ShareCalSetOwnZone off >/dev/null
 zone_is "zone-off" off Europe/London stopped:Europe/London "$MAC" "$OWNER_UDID"
 
-# ---------- 6. Clean up ----------
-log "Owner: removing the second calendar..."
+# ---------- 6. One invitation in two calendars of one name (pairing-sync-integrity decision 0024) ----------
+# The two events only pass for one invitation: DEBUG builds take their UID from the notes,
+# because EventKit lets no app choose one. Real invitations need a check by hand.
+TWIN_TITLE="Twin Event $RANDOM"
+twins() { # twins <device> <step> <action>: prints the app's line
+  launch_app "$1" "$(log_name "$1" "$2")" -ShareCalTwins "$3" "$TWIN_TITLE"
+  wait_for_console "$CONSOLE_LOG" "ShareCalDiag twins action=" $DIAG_TIMEOUT "$2: $(label "$1") does $3" | tail -1 | tr -d '\r'
+}
+twins_part() { sed -n "s/.* $1=\[\([^]]*\)\].*/\1/p"; }   # twins_part <starts|records>
+# twins_are <step> <probe action> <count>: my devices keep exactly that many records, stop
+# writing them, and the partner shows the same events. Prints when they start.
+twins_are() {
+  local step="$1" action="$2" count="$3" line round device starts="" records before=""
+  for round in 1 2 3; do
+    for device in "$OWNER_UDID" "$MAC"; do
+      line="$(twins "$device" "$step-round$round" "$action")"
+      echo "$line" | grep -q " own=$count shown=$count " || fail "$step: $(label "$device") should have $count, not more or fewer. Log: ${line##*ShareCalDiag }"
+      records="$(echo "$line" | twins_part records)"
+      starts="$(echo "$line" | twins_part starts)"
+      [ "$round" -lt 3 ] || [ "$records" = "$before" ] || fail "$step: the records are still being rewritten: '$before' became '$records'"
+      before="$records"
+    done
+  done
+  line="$(twins "$PARTNER_UDID" "$step-partner" probe-partner)"
+  echo "$line" | grep -qF " shown=$count starts=[$starts] " || fail "$step: the partner should show $count, starting at $starts. Log: ${line##*ShareCalDiag }"
+  log "$step: $count record(s), the partner shows $count, nobody keeps writing ✓"
+  echo "$starts"
+}
+log "Twins: the iPhone shares two calendars of one name with the same event, then the Mac does..."
+twins "$OWNER_UDID" "twins-seed" seed >/dev/null
+twins "$MAC" "twins-check" check >/dev/null
+TWIN_START="$(twins_are "twins" probe-pair 2)"
+TWIN_START="${TWIN_START%,*}"
+log "Twins: the Mac moves one of them an hour later..."
+twins "$MAC" "twins-move" move >/dev/null
+MOVED="$(twins_are "twins-moved" probe-moved 2)"
+[ "$MOVED" = "$TWIN_START,$((TWIN_START + 3600))" ] || fail "twins-moved: expected one event at $TWIN_START and one an hour later, got $MOVED"
+log "Twins: the iPhone deletes the other one..."
+twins "$OWNER_UDID" "twins-delete" delete >/dev/null
+LEFT="$(twins_are "twins-deleted" probe-single 1)"
+[ "$LEFT" = "$((TWIN_START + 3600))" ] || fail "twins-deleted: the moved event should be left, got $LEFT"
+
+# ---------- 7. Clean up ----------
+log "Owner: removing the throwaway calendars..."
 launch_app "$OWNER_UDID" "same-cleanup-owner" -ShareCalRemoveSmokeCalendar
-wait_for_console "$CONSOLE_LOG" "ShareCalDiag removeSmokeCalendar succeeded count=1" $DIAG_TIMEOUT "owner removes the calendar" >/dev/null
+wait_for_console "$CONSOLE_LOG" "ShareCalDiag removeSmokeCalendar succeeded count=2" $DIAG_TIMEOUT "owner removes the calendar" >/dev/null
 for udid in "$OWNER_UDID" "$PARTNER_UDID"; do xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true; done
 launch_mac_app quit
 
-log "✅ PASS with the Mac app as my second device: one record per event, a calendar unchecked or checked again on the iPhone or the Mac follows on the other, its event leaves the partner and comes back with the comments, unchecking the last calendar reaches the other device both ways, and the zone my partner sees is one setting on both."
+log "✅ PASS with the Mac app as my second device: one record per event, a calendar unchecked or checked again on the iPhone or the Mac follows on the other, its event leaves the partner and comes back with the comments, unchecking the last calendar reaches the other device both ways, the zone my partner sees is one setting on both, and one invitation in two calendars of one name is two records, not four."

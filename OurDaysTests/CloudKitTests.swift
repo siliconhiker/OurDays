@@ -1475,6 +1475,17 @@ final class ShareCalLaunchDiagnosticPolicyTests: XCTestCase {
         }
     }
 
+    func testParsesTwinsActionAndSmokeUID() {
+        let twins = ShareCalLaunchDiagnosticPolicy.twins(arguments: ["ShareCal", "-ShareCalTwins", "probe-pair", "Trip"])
+        XCTAssertEqual(twins?.action, .probePair)
+        XCTAssertEqual(twins?.title, "Trip")
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.twins(arguments: ["-ShareCalTwins", "probe-pair"]))
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.twins(arguments: ["-ShareCalTwins", "unknown", "Trip"]))
+        XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.smokeUID(inNotes: "Bring tickets\nSmoke UID: A-1"), "A-1")
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.smokeUID(inNotes: "My Smoke UID: A-1"))
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.smokeUID(inNotes: nil))
+    }
+
     func testParsesOwnZoneModeToSet() {
         func mode(_ value: String) -> OwnZoneReportPolicy.Mode? {
             ShareCalLaunchDiagnosticPolicy.ownZoneMode(arguments: ["ShareCal", "-ShareCalSetOwnZone", value])

@@ -265,7 +265,9 @@ the Partner simulator watches. The script unchecks and rechecks a throwaway cale
 either device, the last checked calendar included, and asserts that the other device's switch
 follows, that the partner's copy is cleared and comes back as the same record, and that no
 event gets a second record. It then sets the time zone the partner sees on the iPhone, turns
-it off on the Mac, and asserts that both devices agree and stop writing.
+it off on the Mac, and asserts that both devices agree and stop writing. Last, it shares two
+calendars of one name with the same event in both, and asserts that the partner sees two
+events, not four, also after one is moved on the Mac and the other deleted on the iPhone.
 
 The Mac app runs in a separate macOS user, never in yours: there it would sync your own
 iCloud and calendars. Set that user up once:
@@ -291,6 +293,8 @@ OurDays in Applications is the released version and uses Production.
 
 Not covered:
 
+- A real invitation in two calendars: EventKit lets no app choose an event's UID, so DEBUG
+  builds read it from the smoke events' notes.
 - The Settings screens: the script flips the switches in code.
 - An iPhone and a Mac in different time zones: both read this computer's.
 - Pushes: every step launches the app and syncs.

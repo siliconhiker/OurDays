@@ -130,6 +130,30 @@ enum ShareCalLaunchDiagnosticPolicy {
     /// Wait until iCloud Calendar has brought the throwaway calendar with the event of this
     /// title to this device, sync, then log whether the calendar is checked here.
     static let probeSmokeCalendarArgument = "-ShareCalProbeSmokeCalendar"
+    /// `-ShareCalTwins <action> <event title>`: one invitation in two calendars of one name
+    /// (pairing-sync-integrity decision 0024). Every action but `seed` and `probe-partner`
+    /// first waits until this device's calendars are as the step before left them; all of
+    /// them end with a sync and a line saying how many records and events there are.
+    static let twinsArgument = "-ShareCalTwins"
+    enum TwinsAction: String {
+        /// Make the two calendars, each with the event, and check both.
+        case seed
+        /// Check the two calendars my other device made.
+        case check
+        /// Move the event one hour later in one of the calendars.
+        case move
+        /// Delete the event that wasn't moved.
+        case delete
+        case probePair = "probe-pair"
+        case probeMoved = "probe-moved"
+        case probeSingle = "probe-single"
+        /// The partner has no such calendars, only what I share.
+        case probePartner = "probe-partner"
+    }
+    /// EventKit gives every event an app saves its own UID, so no script can put one
+    /// invitation in two calendars. DEBUG builds read the UID from a line of the notes
+    /// instead where a smoke event has one; everything after that is the real thing.
+    static let smokeUIDPrefix = "Smoke UID: "
     /// Log a hash of the signed-in Apple ID's member ID and quit before the app does anything
     /// else, so a script can refuse to run on the wrong account.
     static let reportMemberIDAndExitArgument = "-ShareCalReportMemberIDAndExit"
@@ -338,6 +362,18 @@ enum ShareCalLaunchDiagnosticPolicy {
 
     static func probeSmokeCalendarEventTitle(arguments: [String]) -> String? {
         value(after: probeSmokeCalendarArgument, arguments: arguments)
+    }
+
+    static func twins(arguments: [String]) -> (action: TwinsAction, title: String)? {
+        guard let index = arguments.firstIndex(of: twinsArgument), arguments.indices.contains(index + 2),
+              let action = TwinsAction(rawValue: arguments[index + 1]) else { return nil }
+        return (action, arguments[index + 2])
+    }
+
+    static func smokeUID(inNotes notes: String?) -> String? {
+        notes?.split(whereSeparator: \.isNewline)
+            .first { $0.hasPrefix(smokeUIDPrefix) }
+            .map { String($0.dropFirst(smokeUIDPrefix.count)) }
     }
 
     static func shouldReportMemberIDAndExit(arguments: [String]) -> Bool {

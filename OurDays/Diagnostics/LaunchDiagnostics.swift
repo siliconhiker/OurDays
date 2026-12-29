@@ -288,6 +288,11 @@ enum ShareCalLaunchDiagnostics {
         if let title = ShareCalLaunchDiagnosticPolicy.probeSmokeCalendarEventTitle(arguments: arguments) {
             await probeSmokeCalendar(eventTitle: title, services: services, settings: settings, modelContext: modelContext)
         }
+        if let twins = ShareCalLaunchDiagnosticPolicy.twins(arguments: arguments) {
+            await runTwins(
+                twins.action, title: twins.title, services: services, settings: settings, modelContext: modelContext
+            )
+        }
         if let key = ShareCalLaunchDiagnosticPolicy.probeEventRecordKey(arguments: arguments) {
             await probeEventRecord(key: key, services: services, settings: settings, modelContext: modelContext)
         }
@@ -392,6 +397,56 @@ enum ShareCalLaunchDiagnostics {
         NSLog("%@ smokeCalendar selected=%@ selectedCount=%d waited=%ds source=%@",
               diag, settings.selectedCalendarIDs.contains(calendar.id) ? "true" : "false",
               settings.selectedCalendarIDs.count, waited, calendar.sourceTitle)
+    }
+
+    private static func runTwins(
+        _ action: ShareCalLaunchDiagnosticPolicy.TwinsAction, title: String,
+        services: AppServices, settings: SettingsStore, modelContext: ModelContext
+    ) async {
+        let access = services.calendarAccess
+        let expected: CalendarAccessService.TwinsSpread? = switch action {
+        case .seed, .probePartner: nil
+        case .check, .move, .probePair: .sameTime
+        case .delete, .probeMoved: .hourApart
+        case .probeSingle: .single
+        }
+        do {
+            var toCheck: [CalendarDescriptor] = []
+            if let expected {
+                guard let calendars = await access.waitForTwins(
+                    eventTitle: title, expected, timeout: ShareCalLaunchDiagnosticPolicy.calendarArrivalTimeout
+                ) else {
+                    NSLog("%@ twins failed: iCloud Calendar did not bring the change before '%@' in time", diag, action.rawValue)
+                    return
+                }
+                if action == .check { toCheck = calendars }
+            }
+            while settings.syncPhase == .syncing { try? await Task.sleep(for: .milliseconds(200)) }
+            if action == .seed { toCheck = try access.createTwinCalendars(eventTitle: title) }
+            if action == .move { try access.moveOneTwinOneHourLater(titled: title) }
+            if action == .delete { try access.deleteEarlierTwin(titled: title) }
+            for calendar in toCheck { settings.toggleCalendarSelection(calendar.id, isSelected: true) }
+
+            await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
+            guard settings.syncPhase != .failed else {
+                NSLog("%@ twins failed: %@", diag, settings.lastSyncError ?? "sync failed")
+                return
+            }
+            let records = try await services.cloudKit.ownEventRecordsForProbe(title: title)
+            let starts = try modelContext.fetch(FetchDescriptor<EventMirror>())
+                .filter {
+                    $0.deletedAt == nil && $0.title == title
+                        && !$0.id.hasPrefix(CalendarDisplayMirrorPolicy.transientIDPrefix)
+                }
+                .map { Int($0.startDate.timeIntervalSince1970.rounded()) }
+                .sorted()
+            NSLog(
+                "%@ twins action=%@ own=%d shown=%d starts=[%@] records=[%@]", diag, action.rawValue,
+                records.count, starts.count, starts.map(String.init).joined(separator: ","), records.joined(separator: "|")
+            )
+        } catch {
+            NSLog("%@ twins failed: %@", diag, String(describing: error))
+        }
     }
 
     /// Syncs, then reads the record back from the cloud (my own zone, else the partner's

@@ -1,6 +1,6 @@
 # Decision 0026 — 取消勾选日历，已上传的日程要撤回
 
-- **日期**：2026-12-29　**状态**：Accepted　**PR**：#PRNUM
+- **日期**：2026-12-29　**状态**：Accepted　**PR**：#113
 - **范围**：`CalendarWithdrawalPolicy`、`EventMirror.isWithdrawn`；`OwnRecordAdoptionPolicy` 对撤回记录的处理；`OwnSettingsRelayAdoptionPolicy.calendarSelection`；「动态」不列撤回日程的评论串
 - 0025 留给还没合并的 PR #112，所以这里跳过一号。
 

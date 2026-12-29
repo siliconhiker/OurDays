@@ -330,15 +330,29 @@ pair_devices() {
   xcrun simctl terminate "$PARTNER_UDID" "$BUNDLE_ID" 2>/dev/null || true
 
   # 6. Verify stored pairing identities
+  # Settings can be lost on their way to the disk (once something on the Mac restarted the
+  # simulators' settings service at that very second). The next sync puts them back, so only
+  # an app that stays wrong after one more fails.
   log "Verifying stored pairing state..."
-  OWNER_ID=$(read_default "$OWNER_UDID" currentMemberID)
-  OWNER_PARTNER=$(read_default "$OWNER_UDID" partnerShareOwnerID)
-  PARTNER_ID=$(read_default "$PARTNER_UDID" currentMemberID)
-  PARTNER_PARTNER=$(read_default "$PARTNER_UDID" partnerShareOwnerID)
-  echo "Owner   memberID=$OWNER_ID partner=$OWNER_PARTNER"
-  echo "Partner memberID=$PARTNER_ID partner=$PARTNER_PARTNER"
-  [ "$OWNER_PARTNER" = "$PARTNER_ID" ] || fail "owner's partner ID != partner's member ID"
-  [ "$PARTNER_PARTNER" = "$OWNER_ID" ] || fail "partner's partner ID != owner's member ID"
+  local round udid
+  for round in 1 2; do
+    OWNER_ID=$(read_default "$OWNER_UDID" currentMemberID)
+    OWNER_PARTNER=$(read_default "$OWNER_UDID" partnerShareOwnerID)
+    PARTNER_ID=$(read_default "$PARTNER_UDID" currentMemberID)
+    PARTNER_PARTNER=$(read_default "$PARTNER_UDID" partnerShareOwnerID)
+    echo "Owner   memberID=$OWNER_ID partner=$OWNER_PARTNER"
+    echo "Partner memberID=$PARTNER_ID partner=$PARTNER_PARTNER"
+    [ "$OWNER_PARTNER" = "$PARTNER_ID" ] && [ "$PARTNER_PARTNER" = "$OWNER_ID" ] && [ "$OWNER_ID" != "(none)" ] && return 0
+    [ "$round" = 1 ] || break
+    log "They don't match yet; one more sync on both..."
+    for udid in "$OWNER_UDID" "$PARTNER_UDID"; do
+      launch_app "$udid" "pairing-again-$udid" -ShareCalForceSync
+      wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "one more sync after pairing"
+      xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true
+      sleep 3
+    done
+  done
+  fail "the two devices don't hold each other's member ID"
 }
 
 # ---------- UI tests ----------

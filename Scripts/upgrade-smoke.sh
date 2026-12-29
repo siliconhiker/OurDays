@@ -114,6 +114,9 @@ settings_of() { local key; for key in $KEPT_KEYS; do echo "$key=$(stored "$1" "$
 OWN_TITLE="Own Comment Event $RANDOM"
 SERIES_TITLE="Series Comment Event $RANDOM"
 OPEN_TITLE="Own Comment Event Open $RANDOM"
+# New every run: an event left over from an earlier one keeps the record name of its old
+# time, which the comment's launch argument doesn't know.
+THEIR_TITLE="Own Comment Event Theirs $RANDOM"
 A1="old-owner-own-$RANDOM";    A2="old-partner-own-$RANDOM"
 S1="old-owner-series-$RANDOM"; S2="old-partner-series-$RANDOM"
 J1="old-owner-joint-$RANDOM";  J2="old-partner-joint-$RANDOM"
@@ -127,9 +130,9 @@ thread "$PARTNER_UDID" "old-own2" "$OWN_TITLE" - "$A1" >/dev/null
 comment "$PARTNER_UDID" "old-own3" "$OWN_TITLE" - "$A2"
 thread "$PARTNER_UDID" "old-series2" "$SERIES_TITLE" 3 "$S1" >/dev/null
 comment "$PARTNER_UDID" "old-series3" "$SERIES_TITLE" 3 "$S2"
-comment "$PARTNER_UDID" "old-theirs1" "Partner Smoke Event" - "$P1"
-thread "$OWNER_UDID" "old-theirs2" "Partner Smoke Event" - "$P1" >/dev/null
-comment "$OWNER_UDID" "old-theirs3" "Partner Smoke Event" - "$P2"
+comment "$PARTNER_UDID" "old-theirs1" "$THEIR_TITLE" - "$P1" -ShareCalSeedCalendarEvent -ShareCalSeedCalendarEventTitle "$THEIR_TITLE"
+thread "$OWNER_UDID" "old-theirs2" "$THEIR_TITLE" - "$P1" >/dev/null
+comment "$OWNER_UDID" "old-theirs3" "$THEIR_TITLE" - "$P2"
 launch_app "$OWNER_UDID" "upgrade-old-invite" -ShareCalSeedInvitation
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag seedInvitation succeeded" $DIAG_TIMEOUT "Owner invites" >/dev/null
 launch_app "$PARTNER_UDID" "upgrade-old-accept" -ShareCalAcceptInvitation
@@ -162,7 +165,7 @@ stored "$OWNER_UDID" selectedCalendarIDs | grep -qF "$LEFT_CALENDAR" && fail "$F
 log "$FROM_TAG: what both sides have before the update..."
 OWN_KEY="$(thread "$OWNER_UDID" "old-own4" "$OWN_TITLE" - "$A1" "$A2")"
 SERIES_KEY="$(thread "$OWNER_UDID" "old-series4" "$SERIES_TITLE" 3 "$S1" "$S2")"
-THEIR_KEY="$(thread "$PARTNER_UDID" "old-theirs4" "Partner Smoke Event" - "$P1" "$P2")"
+THEIR_KEY="$(thread "$PARTNER_UDID" "old-theirs4" "$THEIR_TITLE" - "$P1" "$P2")"
 joint_thread "$OWNER_UDID" "old-joint3" "$J1" "$J2"
 for udid in "$OWNER_UDID" "$PARTNER_UDID"; do xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true; done
 sleep 5   # settings reach the disk a moment after the app is gone
@@ -177,7 +180,7 @@ old_threads_are_there() { # old_threads_are_there <device> <step> [the comments 
   local device="$1" step="$2"; shift 2
   [ "$(thread "$device" "$step-own" "$OWN_TITLE" - "$A1" "$A2" "$@")" = "$OWN_KEY" ] || fail "$step: $(label "$device") has the event under another record"
   [ "$(thread "$device" "$step-series" "$SERIES_TITLE" 3 "$S1" "$S2")" = "$SERIES_KEY" ] || fail "$step: $(label "$device") has the series under another record"
-  [ "$(thread "$device" "$step-theirs" "Partner Smoke Event" - "$P1" "$P2")" = "$THEIR_KEY" ] || fail "$step: $(label "$device") has the partner's event under another record"
+  [ "$(thread "$device" "$step-theirs" "$THEIR_TITLE" - "$P1" "$P2")" = "$THEIR_KEY" ] || fail "$step: $(label "$device") has the partner's event under another record"
   joint_thread "$device" "$step-joint" "$J1" "$J2"
   log "$step: $(label "$device") has every event under its old record, with all comments ✓"
 }
@@ -272,5 +275,7 @@ zone_line "$OWNER_UDID" "cleanup-zone" -ShareCalSetOwnZone off >/dev/null
 launch_app "$OWNER_UDID" "upgrade-cleanup-series" -ShareCalDeleteSeriesTitled "$SERIES_TITLE" -ShareCalRemoveSmokeCalendar \
   -ShareCalDeleteCalendarEventTitled "$OWN_TITLE" -ShareCalForceSync
 wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "Owner syncs the cleanup" >/dev/null
+launch_app "$PARTNER_UDID" "upgrade-cleanup-partner" -ShareCalDeleteCalendarEventTitled "$THEIR_TITLE" -ShareCalForceSync
+wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "Partner syncs the cleanup" >/dev/null
 for udid in "$OWNER_UDID" "$PARTNER_UDID"; do xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true; done
 log "✅ PASS: updating from $(app_version "$OLD_APP") to $(app_version "$NEW_APP") keeps the pairing, its date, the nicknames and the checked calendars; every event keeps its record and its comments on both sides, also while only one of the two has updated; an event left behind by a calendar unchecked on the old version leaves the partner; two clocks are on, and no zone is shared until someone turns it on."

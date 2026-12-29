@@ -1,6 +1,6 @@
 # Decision 0025 — 新日程切换不透明短代理 ID，全设备借助增量拉取对称同步
 
-- **日期**：2026-12-29　**状态**：Accepted　**PR**：待提交
+- **日期**：2026-12-29　**状态**：Accepted　**PR**：#112
 - **范围**：`EventMirrorKeyPolicy`、`EventStableKeyPolicy`、`OwnEventUploadPolicy`、`OwnRecordAdoptionPolicy`、`UnsyncedLocalMigrationPolicy`、`EventTombstonePurgePolicy`、`CloudKitSharedDatabaseImportPolicy`、`EventMirrorStore`、`EventMirrorRecordMapper`、`InvitationRecordMapper`、`CreateInvitePolicy`、`AcceptedInvitationMirrorPolicy`、`EventCommentThreadResolver`、`SyncCoordinator`、`CalendarTabView`、`CreateInviteView`、`InvitesTabView`
 
 ## 背景（原本的工作方式）

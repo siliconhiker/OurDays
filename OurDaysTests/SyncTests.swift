@@ -1430,6 +1430,147 @@ final class OwnRecordAdoptionPolicyTests: XCTestCase {
         XCTAssertTrue(ambiguous.keptKeys.isEmpty)
         XCTAssertTrue(ambiguous.heldKeys.isEmpty)
     }
+
+    func testReview6_SharedInvitationInTwoCalendarsRevivesEachOwnTombstoneWithoutSwapping() {
+        let service = EventMirrorService()
+        func calEvent(id: String, cal: String, title: String) -> CalendarSourceEvent {
+            CalendarSourceEvent(
+                eventIdentifier: id,
+                calendarIdentifier: cal,
+                calendarTitle: title,
+                calendarColorHex: title == "Home" ? "#3A86FF" : "#FF2D55",
+                startDate: Date(timeIntervalSince1970: 1_800),
+                endDate: Date(timeIntervalSince1970: 3_600),
+                occurrenceStartDate: Date(timeIntervalSince1970: 1_800),
+                isAllDay: false,
+                timeZoneIdentifier: "Asia/Shanghai",
+                title: "Dinner",
+                location: nil,
+                notes: nil,
+                url: nil,
+                externalIdentifier: "UID-BOTH-HIDDEN"
+            )
+        }
+
+        let home = calEvent(id: "ev-home", cal: "cal-home", title: "Home")
+        let work = calEvent(id: "ev-work", cal: "cal-work", title: "Work")
+        let both = [home, work]
+        let deletedAt = Date(timeIntervalSince1970: 50)
+
+        // Case 1: New opaque record names (`e1:X` for Home, `l1:W` for Work).
+        // Case 2: Legacy record names (`cal-home:ev-home:1800`, `cal-work:ev-work:1800`).
+        let legacyKept = Dictionary(uniqueKeysWithValues: both.map {
+            let k = EventMirrorKeyPolicy.makeMirrorKey(for: $0)
+            return (k, k)
+        })
+        let scenarios: [(String, [String: String])] = [
+            ("opaque", [:]),
+            ("legacy", legacyKept)
+        ]
+
+        for (label, initialKept) in scenarios {
+            let initialMirrors = service.makeMirrors(
+                from: both,
+                selectedCalendarIDs: ["cal-home", "cal-work"],
+                ownerMemberID: "_me",
+                visibility: .fullDetails,
+                keptKeys: initialKept
+            )
+            let expectedHomeKey = initialMirrors[0].mirrorKey
+            let expectedWorkKey = initialMirrors[1].mirrorKey
+            XCTAssertNotEqual(expectedHomeKey, expectedWorkKey, label)
+
+            // User hides visibility and syncs: both records become confirmed tombstones.
+            let cloudTombstones = service.makeMirrors(
+                from: both,
+                selectedCalendarIDs: ["cal-home", "cal-work"],
+                ownerMemberID: "_me",
+                visibility: .fullDetails,
+                keptKeys: initialKept
+            )
+            for tombstone in cloudTombstones { tombstone.deletedAt = deletedAt }
+            let tombstoneShadows = service.makeShadows(
+                from: both,
+                selectedCalendarIDs: ["cal-home", "cal-work"],
+                ownerMemberID: "_me",
+                uploadedAt: Date(timeIntervalSince1970: 10),
+                keptKeys: initialKept
+            )
+            for shadow in tombstoneShadows { shadow.isTombstone = true }
+
+            // User restores visibility and syncs (check both orderings).
+            for ordered in [both, both.reversed()] {
+                let defaults = EventMirrorKeyPolicy.defaultRecordNames(
+                    for: ordered,
+                    ownerMemberID: "_me",
+                    existingShadows: tombstoneShadows
+                )
+                let localKept = EventMirrorKeyPolicy.keptKeysForRescheduledEvents(
+                    ordered,
+                    existingShadows: tombstoneShadows,
+                    existingMirrors: cloudTombstones,
+                    defaultRecordNames: defaults
+                )
+                let adoption = OwnRecordAdoptionPolicy.resolve(
+                    events: ordered,
+                    ownerMemberID: "_me",
+                    defaultRecordNames: defaults,
+                    stableKeys: EventStableKeyPolicy.stableKeys(for: ordered),
+                    keptKeys: localKept,
+                    confirmedKeys: [],
+                    confirmedTombstoneKeys: Set(tombstoneShadows.map(\.id)),
+                    cloudOwnMirrors: cloudTombstones,
+                    cloudCoversWholeZone: true,
+                    ownCalendarIDs: ["cal-home", "cal-work"],
+                    now: defaultNow
+                )
+                XCTAssertTrue(adoption.heldKeys.isEmpty, label)
+                let revivedMirrors = service.makeMirrors(
+                    from: ordered,
+                    selectedCalendarIDs: ["cal-home", "cal-work"],
+                    ownerMemberID: "_me",
+                    visibility: .fullDetails,
+                    keptKeys: adoption.keptKeys,
+                    defaultRecordNames: defaults
+                )
+                let keyByTitle = Dictionary(uniqueKeysWithValues: revivedMirrors.map { ($0.sourceCalendarTitle, $0.mirrorKey) })
+                XCTAssertEqual(keyByTitle["Home"], expectedHomeKey, "\(label): Home must keep its own record")
+                XCTAssertEqual(keyByTitle["Work"], expectedWorkKey, "\(label): Work must keep its own record")
+            }
+
+            // Even if both were deleted and recreated with fresh local eventIdentifiers
+            // (so name book returns empty), each revives its own calendar-title tombstone.
+            let recreated = [
+                calEvent(id: "ev-home-new", cal: "cal-home", title: "Home"),
+                calEvent(id: "ev-work-new", cal: "cal-work", title: "Work")
+            ]
+            let recDefaults = EventMirrorKeyPolicy.defaultRecordNames(for: recreated, ownerMemberID: "_me")
+            let recAdoption = OwnRecordAdoptionPolicy.resolve(
+                events: recreated,
+                ownerMemberID: "_me",
+                defaultRecordNames: recDefaults,
+                stableKeys: EventStableKeyPolicy.stableKeys(for: recreated),
+                keptKeys: [:],
+                confirmedKeys: [],
+                confirmedTombstoneKeys: Set(tombstoneShadows.map(\.id)),
+                cloudOwnMirrors: cloudTombstones,
+                cloudCoversWholeZone: true,
+                ownCalendarIDs: ["cal-home", "cal-work"],
+                now: defaultNow
+            )
+            let recMirrors = service.makeMirrors(
+                from: recreated,
+                selectedCalendarIDs: ["cal-home", "cal-work"],
+                ownerMemberID: "_me",
+                visibility: .fullDetails,
+                keptKeys: recAdoption.keptKeys,
+                defaultRecordNames: recDefaults
+            )
+            let recKeyByTitle = Dictionary(uniqueKeysWithValues: recMirrors.map { ($0.sourceCalendarTitle, $0.mirrorKey) })
+            XCTAssertEqual(recKeyByTitle["Home"], expectedHomeKey, "\(label) recreated: Home revives Home tombstone")
+            XCTAssertEqual(recKeyByTitle["Work"], expectedWorkKey, "\(label) recreated: Work revives Work tombstone")
+        }
+    }
 }
 
 final class OwnRecordUploadFilterPolicyTests: XCTestCase {

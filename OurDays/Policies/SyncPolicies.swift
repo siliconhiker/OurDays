@@ -496,6 +496,8 @@ enum OwnRecordAdoptionPolicy {
 
         enum Proposal { case keep(fromCloud: Bool), adopt(String, fromCloud: Bool), hold }
         var proposals: [Proposal] = []
+        let currentKeySet = Set(currentKeys)
+        var claimedOwnTombstones: Set<String> = []
         for index in events.indices {
             let current = currentKeys[index]
             let stableKey = eventStableKeys[index]
@@ -529,11 +531,22 @@ enum OwnRecordAdoptionPolicy {
             } else if let legacyMatch = uniqueUnkeyedMatchByIndex[index] {
                 // Adopt legacy pre-0016 record in place and upload once to backfill stableKey.
                 proposals.append(.adopt(legacyMatch.mirrorKey, fromCloud: false))
-            } else if let ownTombstone = preferred(
-                records
-                    .filter { $0.deletedAt != nil && confirmedTombstoneKeys.contains($0.mirrorKey) }
-                    .map(\.mirrorKey)
-            ) {
+            } else if let ownTombstone = { () -> String? in
+                let ownTombstones = records.filter {
+                    $0.deletedAt != nil && confirmedTombstoneKeys.contains($0.mirrorKey)
+                }
+                guard !ownTombstones.isEmpty else { return nil }
+                if ownTombstones.contains(where: { $0.mirrorKey == current }),
+                   !claimedOwnTombstones.contains(current) {
+                    return current
+                }
+                let available = ownTombstones.filter {
+                    !currentKeySet.contains($0.mirrorKey) && !claimedOwnTombstones.contains($0.mirrorKey)
+                }
+                let sameTitle = available.filter { $0.sourceCalendarTitle == events[index].calendarTitle }
+                return preferred((sameTitle.isEmpty ? available : sameTitle).map(\.mirrorKey))
+            }() {
+                claimedOwnTombstones.insert(ownTombstone)
                 // This device deleted it itself (possibly under a legacy name before 0025)
                 // and the event is back: revive its exact record so comments stay attached.
                 if ownTombstone == current {
@@ -561,6 +574,7 @@ enum OwnRecordAdoptionPolicy {
         for index in proposals.indices {
             guard case .keep(fromCloud: false) = proposals[index],
                   !isConfirmed[index],
+                  !confirmedTombstoneKeys.contains(resolvedCurrentKeys[index]),
                   adoptedTargets.contains(resolvedCurrentKeys[index]) else { continue }
             var disambiguator = 0
             var fresh = EventMirrorKeyPolicy.localOpaqueRecordName(

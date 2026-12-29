@@ -32,6 +32,13 @@ for udid in "$OWNER_UDID" "$PARTNER_UDID"; do
   xcrun simctl privacy "$udid" grant calendar "$BUNDLE_ID" 2>/dev/null || true
 done
 
+# Right after an update or a fresh install iOS asks about notifications, on top of the app.
+for udid in "$OWNER_UDID" "$PARTNER_UDID"; do
+  TEST_RUNNER_SHARECAL_SMOKE_UI=1 TEST_RUNNER_SHARECAL_SMOKE_NAME="Smoke$(label "$udid")" \
+    run_ui_test "$udid" testAnswersTheNotificationPrompt "$DERIVED/prompt.xcresult" \
+    || fail "$(label "$udid"): a system prompt still covers the app"
+done
+
 watched() { grep -F "ShareCalDiag zoneWatch cloud=" "$CONSOLE_LOG" 2>/dev/null | tr -d '\r'; }
 # arrives <step> <zone> <seconds>: the app itself put <zone> in the cloud, once.
 arrives() {

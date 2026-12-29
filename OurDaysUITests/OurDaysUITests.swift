@@ -249,6 +249,21 @@ final class OurDaysUITests: XCTestCase {
         XCTAssertTrue(replyAppeared, "Opening my own event must offer a reply field.")
     }
 
+    /// Answers the notification prompt a fresh install shows, for Scripts/zone-change-smoke.sh:
+    /// until someone does, the app counts as inactive and holds its zone back.
+    func testAnswersTheNotificationPrompt() throws {
+        guard ProcessInfo.processInfo.environment["SHARECAL_SMOKE_UI"] != nil else {
+            throw XCTSkip("Runs only inside the smoke scripts.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-ShareCalSeedProfileName", ProcessInfo.processInfo.environment["SHARECAL_SMOKE_NAME"] ?? "SmokePartner"]
+        app.launch()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        _ = springboard.alerts.firstMatch.waitForExistence(timeout: 20)
+        for _ in 0..<4 { dismissBlockingModal(app: app, springboard: springboard) }
+        XCTAssertFalse(springboard.alerts.firstMatch.exists)
+    }
+
     /// The day view with two clocks, for Scripts/zone-change-smoke.sh: once my partner and I
     /// are in different zones, the header names both cities. The script says which name to
     /// look for, in the languages the simulator may use, and where this device is.

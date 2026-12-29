@@ -53,7 +53,7 @@ answer="$(ask_app -ShareCalReportMemberIDAndExit memberID 60)"
 [[ "$answer" == *"sha256=$(cat "$SHARED/inbox/account")"* ]] \
   || die "This user is signed in to another Apple ID than the Owner simulator. Nothing was synced."
 say "The test account. Looking for its calendars; click Allow if macOS asks..."
-answer="$(ask_app -ShareCalAwaitShareCalCalendarAndExit shareCalCalendar 600)"
+answer="$(ask_app -ShareCalAwaitShareCalCalendarAndExit shareCalCalendar 900)"
 [[ "$answer" == *"inICloud=1"* ]] \
   || die "Expected exactly one ShareCal calendar from iCloud. Is Calendar on in System Settings > Apple Account > iCloud? ${answer}"
 

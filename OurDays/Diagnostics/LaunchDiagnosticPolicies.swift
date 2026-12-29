@@ -161,7 +161,7 @@ enum ShareCalLaunchDiagnosticPolicy {
     /// log how many there are and quit. An app started before that makes a second one.
     static let awaitShareCalCalendarAndExitArgument = "-ShareCalAwaitShareCalCalendarAndExit"
     /// How long to wait for iCloud Calendar to bring a calendar to this device.
-    static let calendarArrivalTimeout: TimeInterval = 300
+    static let calendarArrivalTimeout: TimeInterval = 600
     static let smokeCalendarTitle = "OurDays Smoke Calendar"
     static let smokeCalendarEventLocation = "Smoke Location"
     static let smokeCalendarEventNotes = "Smoke Notes"

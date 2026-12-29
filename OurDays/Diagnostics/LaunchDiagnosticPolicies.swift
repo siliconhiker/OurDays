@@ -126,6 +126,9 @@ enum ShareCalLaunchDiagnosticPolicy {
     /// iPhone only looks for another device's records while that is so (pairing-sync-integrity
     /// decision 0017); without it a second iPhone starts a duplicate record for every event.
     static let stampMacUploadsArgument = "-ShareCalStampMacUploads"
+    /// Log a hash of the signed-in Apple ID's member ID and quit before the app does anything
+    /// else, so a script can refuse to run on the wrong account.
+    static let reportMemberIDAndExitArgument = "-ShareCalReportMemberIDAndExit"
     /// How long the probe waits for iCloud Calendar, which gets no pushes on a simulator.
     static let smokeCalendarArrivalTimeout: TimeInterval = 300
     static let smokeCalendarTitle = "OurDays Smoke Calendar"
@@ -299,6 +302,10 @@ enum ShareCalLaunchDiagnosticPolicy {
 
     static func shouldStampMacUploads(arguments: [String]) -> Bool {
         arguments.contains(stampMacUploadsArgument)
+    }
+
+    static func shouldReportMemberIDAndExit(arguments: [String]) -> Bool {
+        arguments.contains(reportMemberIDAndExitArgument)
     }
 
     /// Live records of the same event under another name: what the partner would see twice.

@@ -1331,6 +1331,8 @@ final class ShareCalLaunchDiagnosticPolicyTests: XCTestCase {
         XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.probeSmokeCalendarEventTitle(arguments: ["-ShareCalProbeSmokeCalendar", "Trip"]), "Trip")
         XCTAssertNil(ShareCalLaunchDiagnosticPolicy.probeSmokeCalendarEventTitle(arguments: arguments))
         XCTAssertTrue(ShareCalLaunchDiagnosticPolicy.shouldStampMacUploads(arguments: ["-ShareCalStampMacUploads"]))
+        XCTAssertTrue(ShareCalLaunchDiagnosticPolicy.shouldReportMemberIDAndExit(arguments: ["-ShareCalReportMemberIDAndExit"]))
+        XCTAssertFalse(ShareCalLaunchDiagnosticPolicy.shouldReportMemberIDAndExit(arguments: arguments))
     }
 
     /// The two-devices smoke fails on a twin: a second live record of one event, which the

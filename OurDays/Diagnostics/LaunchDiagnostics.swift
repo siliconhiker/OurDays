@@ -1,3 +1,5 @@
+import CloudKit
+import CryptoKit
 import Foundation
 import SwiftData
 
@@ -291,6 +293,23 @@ enum ShareCalLaunchDiagnostics {
     }
 
     #if DEBUG
+    /// Called first in the app's `init`, and holds the main thread until it quits: no
+    /// calendar has been read and nothing synced when a script learns whose account this is.
+    static func reportMemberIDAndExitIfRequested(arguments: [String] = ProcessInfo.processInfo.arguments) {
+        guard ShareCalLaunchDiagnosticPolicy.shouldReportMemberIDAndExit(arguments: arguments) else { return }
+        let prefix = ShareCalLaunchDiagnosticPolicy.diagnosticLogPrefix
+        CKContainer.default().fetchUserRecordID { recordID, error in
+            if let recordID {
+                let hash = SHA256.hash(data: Data(recordID.recordName.utf8)).map { String(format: "%02x", $0) }.joined()
+                NSLog("%@ memberID sha256=%@", prefix, hash)
+            } else {
+                NSLog("%@ memberID failed: %@", prefix, String(describing: error))
+            }
+            exit(0)
+        }
+        while true { sleep(1) }
+    }
+
     /// Flips the throwaway calendar's switch exactly like the row in Settings, then syncs.
     private static func selectSmokeCalendar(
         _ isSelected: Bool, uncheckingOthers: Bool = false,

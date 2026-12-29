@@ -431,7 +431,12 @@ final class SettingsStore {
                relayedAt: relayedCalendars.updatedAt,
                localAt: effectiveCalendarSelectionUpdatedAt
            ) {
-            if let ids = OwnSettingsRelayAdoptionPolicy.calendarSelection(relayed: relayedCalendars, calendars: calendars),
+            if let ids = OwnSettingsRelayAdoptionPolicy.calendarSelection(
+                relayed: relayedCalendars,
+                calendars: calendars,
+                localSelection: selectedCalendarIDs,
+                previousReferences: relayedCalendarReferences
+            ),
                ids != selectedCalendarIDs {
                 selectedCalendarIDs = ids
             }

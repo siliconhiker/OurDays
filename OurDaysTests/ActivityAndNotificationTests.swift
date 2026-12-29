@@ -28,6 +28,18 @@ final class ActivityFeedPolicyTests: XCTestCase {
         XCTAssertEqual(items[1].eventMirrorID, "B")
     }
 
+    func testThreadOfAWithdrawnEventIsNeitherListedNorCounted() {
+        let withdrawn = mirror(id: "A", title: "Dinner").withdrawn(at: Date(timeIntervalSince1970: 400))
+        let comments = [comment(event: "A", author: partner, body: "hi", at: 300)]
+
+        XCTAssertTrue(ActivityFeedPolicy.items(
+            comments: comments, mirrors: [withdrawn], invitations: [], currentMemberID: me, lastSeenActivityAt: nil
+        ).isEmpty)
+        XCTAssertEqual(ActivityFeedPolicy.unreadCount(
+            comments: comments, mirrors: [withdrawn], invitations: [], currentMemberID: me, lastSeenActivityAt: nil
+        ), 0)
+    }
+
     func testUnreadCountsPartnerCommentsNewerThanLastSeen() {
         let comments = [
             comment(event: "A", author: partner, body: "old", at: 100),

@@ -299,3 +299,25 @@ Not covered:
 - An iPhone and a Mac in different time zones: both read this computer's.
 - Pushes: every step launches the app and syncs.
 - Two iPhones of one Apple ID, real iPhones, and the Production environment.
+
+## Updating From the Last Release, and Changing Time Zones
+
+Both scripts use the pairing smoke test's Owner and Partner simulators against the real iCloud
+Development environment. Run each once before a release.
+
+`Scripts/upgrade-smoke.sh` builds the last release (`FROM_TAG`, `v2.1` by default), deletes both
+test accounts' OurDays data from iCloud, pairs them on the old version, and gives them events, a
+repeating series, a joint event, comments and an open invitation. Then it installs this checkout
+over it, on the Owner first and the Partner later. It asserts that the pairing, its date, the
+nicknames and the checked calendars stay; that every event keeps its record and its comments;
+that the two get along while only one has updated; that events left with the partner by a calendar
+unchecked on the old version are withdrawn; and that two clocks are on while nobody's zone is shared.
+
+`Scripts/zone-change-smoke.sh` turns on "follow the system zone" and changes the zone with the app
+open, in the background and closed. It asserts that the app notices by itself and reports the zone
+once, that the partner shows it, and that a fixed zone or a switched-off one stays as it is. It
+never touches the Mac's time zone: the `TZ` environment variable moves this one app process, because
+Foundation looks there first when it reads the system zone. So everything from that read on is the
+real thing; how iOS itself changes the zone is not covered.
+
+Neither covers pushes, real iPhones or Production.

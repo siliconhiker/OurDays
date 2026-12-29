@@ -1466,6 +1466,8 @@ final class ShareCalLaunchDiagnosticPolicyTests: XCTestCase {
             ("-ShareCalSeedCalendarEvent", ShareCalLaunchDiagnosticPolicy.shouldSeedCalendarEvent(arguments:)),
             ("-ShareCalStopICloudSharing", ShareCalLaunchDiagnosticPolicy.shouldRunStopSharingProbe(arguments:)),
             ("-ShareCalSharedReadProbe", ShareCalLaunchDiagnosticPolicy.shouldRunSharedReadProbe(arguments:)),
+            ("-ShareCalDeleteICloudData", ShareCalLaunchDiagnosticPolicy.shouldDeleteICloudData(arguments:)),
+            ("-ShareCalWatchOwnZone", ShareCalLaunchDiagnosticPolicy.shouldWatchOwnZone(arguments:)),
             ("-ShareCalProbeOwnZone", ShareCalLaunchDiagnosticPolicy.shouldProbeOwnZone(arguments:)),
         ]
 
@@ -1484,6 +1486,17 @@ final class ShareCalLaunchDiagnosticPolicyTests: XCTestCase {
         XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.smokeUID(inNotes: "Bring tickets\nSmoke UID: A-1"), "A-1")
         XCTAssertNil(ShareCalLaunchDiagnosticPolicy.smokeUID(inNotes: "My Smoke UID: A-1"))
         XCTAssertNil(ShareCalLaunchDiagnosticPolicy.smokeUID(inNotes: nil))
+    }
+
+    func testParsesDeviceMove() {
+        func move(_ values: String...) -> (moment: ShareCalLaunchDiagnosticPolicy.MoveMoment, zone: String)? {
+            ShareCalLaunchDiagnosticPolicy.deviceMove(arguments: ["ShareCal", "-ShareCalMoveDevice"] + values)
+        }
+        XCTAssertEqual(move("background", "Europe/London")?.moment, .background)
+        XCTAssertEqual(move("foreground", "Europe/London")?.zone, "Europe/London")
+        XCTAssertNil(move("sometime", "Europe/London"))
+        XCTAssertNil(move("foreground", "Nowhere/Land"))
+        XCTAssertNil(move("foreground"))
     }
 
     func testParsesOwnZoneModeToSet() {

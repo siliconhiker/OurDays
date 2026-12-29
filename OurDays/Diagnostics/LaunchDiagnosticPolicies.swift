@@ -162,6 +162,23 @@ enum ShareCalLaunchDiagnosticPolicy {
     static let awaitShareCalCalendarAndExitArgument = "-ShareCalAwaitShareCalCalendarAndExit"
     /// How long to wait for iCloud Calendar to bring a calendar to this device.
     static let calendarArrivalTimeout: TimeInterval = 600
+    /// Delete everything this Apple ID has in OurDays' iCloud, the way the button in Settings
+    /// does. For the smoke scripts: a pairing made after it holds nothing from newer versions.
+    static let deleteICloudDataArgument = "-ShareCalDeleteICloudData"
+    /// Log the time zone my partner reads in the cloud whenever it changes, without syncing,
+    /// so what is logged was written by the app's own syncs (`Scripts/zone-change-smoke.sh`).
+    static let watchOwnZoneArgument = "-ShareCalWatchOwnZone"
+    /// `-ShareCalMoveDevice <foreground|background> <zone>`: this phone lands in another time
+    /// zone, for this process only: `TZ` is where Foundation looks first, also when the app
+    /// has it read the system zone anew. The simulators have no clock of their own, and
+    /// theirs is the whole Mac's.
+    static let moveDeviceArgument = "-ShareCalMoveDevice"
+    enum MoveMoment: String {
+        /// While the app is on screen.
+        case foreground
+        /// Right after the app left the screen, before iOS suspends it.
+        case background
+    }
     static let smokeCalendarTitle = "OurDays Smoke Calendar"
     static let smokeCalendarEventLocation = "Smoke Location"
     static let smokeCalendarEventNotes = "Smoke Notes"
@@ -185,6 +202,21 @@ enum ShareCalLaunchDiagnosticPolicy {
 
     static func shouldProbeOwnZone(arguments: [String]) -> Bool {
         arguments.contains(probeOwnZoneArgument)
+    }
+
+    static func shouldDeleteICloudData(arguments: [String]) -> Bool {
+        arguments.contains(deleteICloudDataArgument)
+    }
+
+    static func shouldWatchOwnZone(arguments: [String]) -> Bool {
+        arguments.contains(watchOwnZoneArgument)
+    }
+
+    static func deviceMove(arguments: [String]) -> (moment: MoveMoment, zone: String)? {
+        guard let index = arguments.firstIndex(of: moveDeviceArgument), index + 2 < arguments.count,
+              let moment = MoveMoment(rawValue: arguments[index + 1]),
+              TimeZone(identifier: arguments[index + 2]) != nil else { return nil }
+        return (moment, arguments[index + 2])
     }
 
     static func ownZoneMode(arguments: [String]) -> OwnZoneReportPolicy.Mode? {

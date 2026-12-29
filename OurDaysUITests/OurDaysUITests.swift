@@ -249,6 +249,38 @@ final class OurDaysUITests: XCTestCase {
         XCTAssertTrue(replyAppeared, "Opening my own event must offer a reply field.")
     }
 
+    /// The day view with two clocks, for Scripts/zone-change-smoke.sh: once my partner and I
+    /// are in different zones, the header names both cities. The script says which name to
+    /// look for, in the languages the simulator may use, and where this device is.
+    func testDayViewNamesTheOtherCity() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let cities = environment["SHARECAL_SMOKE_CITY"]?.split(separator: "|").map(String.init) else {
+            throw XCTSkip("Runs only inside Scripts/zone-change-smoke.sh on a paired device.")
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-ShareCalSeedProfileName", environment["SHARECAL_SMOKE_NAME"] ?? "SmokePartner", "-ShareCalForceSync"]
+        if let zone = environment["SHARECAL_SMOKE_DEVICE_ZONE"] { app.launchEnvironment["TZ"] = zone }
+        app.launch()
+
+        let names = NSCompoundPredicate(orPredicateWithSubpredicates: cities.map { NSPredicate(format: "label CONTAINS %@", $0) })
+        let header = app.descendants(matching: .any).matching(names).firstMatch
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let deadline = Date(timeIntervalSinceNow: 120)
+        var appeared = header.waitForExistence(timeout: 3)
+        while !appeared && Date() < deadline {
+            dismissBlockingModal(app: app, springboard: springboard)
+            appeared = header.waitForExistence(timeout: 3)
+        }
+        for _ in 0..<4 { dismissBlockingModal(app: app, springboard: springboard) }
+
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "day-view-two-zones"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertTrue(appeared, "The day view must name one of \(cities).")
+    }
+
     /// Dismisses one blocking modal if present. The seed-profile launch args suppress
     /// the in-app advisory sheets, so in practice this only clears the SpringBoard-owned
     /// notification-permission alert (which has no settings flag). The in-app dismiss

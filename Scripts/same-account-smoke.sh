@@ -15,21 +15,13 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/smoke-common.sh"
 
+LOG_PREFIX="same"
 MAC="mac"                                        # the Mac app, where a simulator has a UDID
 MAC_DERIVED="$ROOT_DIR/build/mac-dev"
 MAC_SHARED="$ROOT_DIR/build/mac-second-device"   # requests to the agent, logs back
 # The event in the ShareCal calendar. The partner has events of its own called "ShareCal E2E
 # Smoke Test", so this title is new every run; the purge knows it by its prefix.
 OTHER_TITLE="Own Comment Event $RANDOM$RANDOM"
-
-label() {
-  case "$1" in
-    "$OWNER_UDID") echo "Owner" ;;
-    "$PARTNER_UDID") echo "Partner" ;;
-    *) echo "Mac" ;;
-  esac
-}
-log_name() { echo "same-$2-$(label "$1" | tr '[:upper:]' '[:lower:]')"; } # log_name <device> <step>
 
 # ---------- The Mac app ----------
 # Another macOS user's app can't be launched from here, so its agent does that: a request
@@ -214,17 +206,6 @@ uncheck_last "owner-last" "$OWNER_UDID" "$MAC"
 uncheck_last "mac-last" "$MAC" "$OWNER_UDID"
 
 # ---------- 5. The zone my partner sees, set on either device (calendar-ux-fixes decision 0008) ----------
-# zone_line <device> <step> [launch argument...]: sets the zone or only reads it, syncs, and
-# prints the app's line.
-zone_line() {
-  local device="$1" step="$2" line; shift 2
-  [ $# -gt 0 ] || set -- -ShareCalProbeOwnZone
-  launch_app "$device" "$(log_name "$device" "$step")" "$@"
-  line="$(wait_for_console "$CONSOLE_LOG" "ShareCalDiag ownZone " $DIAG_TIMEOUT "$step: $(label "$device") reads the zone settings" | tail -1 | tr -d '\r')"
-  [[ "$line" != *" sync=failed" ]] || fail "$step: $(label "$device")'s sync failed. Log: ${line##* mode=}"
-  echo "$line"
-}
-zone_in_cloud() { sed -n 's/.*ShareCalDiag ownZone \(.*\) me=.*/\1/p'; }   # the record's two fields
 # zone_is <step> <mode> <zone in the cloud> <what the partner shows> <device that acted> <device that follows>:
 # both of my devices have the mode, and further syncs of either leave the record alone.
 zone_is() {

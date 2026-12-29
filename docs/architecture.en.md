@@ -158,7 +158,9 @@ OurDays/
 │   ├── dev-pairing-smoke.sh               Unattended two-simulator CloudKit pairing & sync smoke test
 │   ├── same-account-smoke.sh              Smoke test of an iPhone simulator and the Mac app on one Apple ID
 │   ├── same-account-mac-agent.sh          Its half that runs in the Mac's test user
-│   ├── smoke-common.sh                    Functions both smoke tests share
+│   ├── smoke-common.sh                    Functions the smoke tests share
+│   ├── upgrade-smoke.sh                   Smoke test of updating from the last release
+│   ├── zone-change-smoke.sh               Smoke test of a phone that changes time zones
 │   ├── sim-icloud-relogin.sh              Keychain-backed unattended simulator iCloud re-login
 │   ├── release-mac-dmg.sh                 Mac Catalyst archive, Developer ID sign, notarize, DMG & latest.json
 │   ├── ExportOptions.AppStoreUpload.plist / ExportOptions.TestFlight.plist / ExportOptions.DeveloperID.plist

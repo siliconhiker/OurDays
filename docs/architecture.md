@@ -158,7 +158,9 @@ OurDays/
 │   ├── dev-pairing-smoke.sh               双模拟器全自动 CloudKit 配对与同步冒烟脚本
 │   ├── same-account-smoke.sh              同一个 Apple ID 的 iPhone 模拟器与 Mac 版同步冒烟脚本
 │   ├── same-account-mac-agent.sh          上一脚本在 Mac 测试用户里的一半
-│   ├── smoke-common.sh                    两个冒烟脚本共用的函数
+│   ├── smoke-common.sh                    各冒烟脚本共用的函数
+│   ├── upgrade-smoke.sh                   从上一个版本更新的冒烟脚本
+│   ├── zone-change-smoke.sh               手机换时区的冒烟脚本
 │   ├── sim-icloud-relogin.sh              基于登录钥匙串的模拟器 iCloud 自动重登录脚本
 │   ├── release-mac-dmg.sh                 Mac Catalyst 归档、Developer ID 签名、公证、打 DMG 与生成 latest.json
 │   ├── ExportOptions.AppStoreUpload.plist / ExportOptions.TestFlight.plist / ExportOptions.DeveloperID.plist

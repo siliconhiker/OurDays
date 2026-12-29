@@ -2,6 +2,7 @@ import CloudKit
 import CryptoKit
 import Foundation
 import SwiftData
+import UIKit
 
 @MainActor
 enum ShareCalLaunchDiagnostics {
@@ -23,6 +24,14 @@ enum ShareCalLaunchDiagnostics {
                 NSLog("%@ purgeSmokeTestData failed: %@", diag, String(describing: error))
             }
         }
+        if ShareCalLaunchDiagnosticPolicy.shouldDeleteICloudData(arguments: arguments) {
+            do {
+                try await services.cloudKit.deleteICloudData(ownerMemberID: settings.currentMemberID)
+                NSLog("%@ deleteICloudData succeeded", diag)
+            } catch {
+                NSLog("%@ deleteICloudData failed: %@", diag, String(describing: error))
+            }
+        }
         if ShareCalLaunchDiagnosticPolicy.shouldHardDeleteOwnTombstones(arguments: arguments) {
             do {
                 let records = try await services.cloudKit.hardDeleteOwnTombstonesForSmoke()
@@ -35,7 +44,7 @@ enum ShareCalLaunchDiagnostics {
             do {
                 let calendar = try services.calendarAccess.createSmokeCalendar(eventTitle: title)
                 settings.toggleCalendarSelection(calendar.id, isSelected: true)
-                NSLog("%@ seedSmokeCalendarEvent succeeded title=%@ source=%@", diag, title, calendar.sourceTitle)
+                NSLog("%@ seedSmokeCalendarEvent succeeded title=%@ source=%@ id=%@", diag, title, calendar.sourceTitle, calendar.id)
             } catch {
                 NSLog("%@ seedSmokeCalendarEvent failed: %@", diag, String(describing: error))
             }
@@ -304,6 +313,13 @@ enum ShareCalLaunchDiagnostics {
         if let key = ShareCalLaunchDiagnosticPolicy.probeEventRecordKey(arguments: arguments) {
             await probeEventRecord(key: key, services: services, settings: settings, modelContext: modelContext)
         }
+        // These two go on while the app is used, so they must not hold up the rest of the launch.
+        if ShareCalLaunchDiagnosticPolicy.shouldWatchOwnZone(arguments: arguments) {
+            Task { await watchOwnZone(services: services, settings: settings) }
+        }
+        if let move = ShareCalLaunchDiagnosticPolicy.deviceMove(arguments: arguments) {
+            Task { await moveDevice(to: move.zone, moment: move.moment, settings: settings) }
+        }
         #endif
     }
 
@@ -509,13 +525,76 @@ enum ShareCalLaunchDiagnostics {
             zone = "not read (no CloudKit or no member ID)"
         }
         NSLog(
-            "%@ ownZone %@ me=%@ participants=[%@] partner=%@ mode=%@ partnerZone=%@ sync=%@",
+            "%@ ownZone %@ me=%@ participants=[%@] partner=%@ dualZones=%@ mode=%@ partnerZone=%@ sync=%@",
             diag, zone, settings.currentMemberID,
             settings.outgoingShareParticipantIDs.joined(separator: ","), settings.partnerShareOwnerID ?? "none",
+            settings.calendarDisplay.isEnabled ? "on" : "off",
             ShareCalLaunchDiagnosticPolicy.ownZoneModeDescription(settings.ownZoneMode),
             ShareCalLaunchDiagnosticPolicy.partnerZoneDescription(settings.calendarDisplay, now: .now),
             phase.rawValue
         )
+    }
+
+    /// Never syncs, so every change it sees was written by the app itself.
+    private static func watchOwnZone(services: AppServices, settings: SettingsStore) async {
+        var last = ""
+        var lookedAt = Date.now
+        while true {
+            // iOS stops the app's clock in the background; the script checks that it did.
+            let gap = Int(Date.now.timeIntervalSince(lookedAt))
+            if gap > 20 { NSLog("%@ zoneWatch paused=%ds", diag, gap) }
+            if let cloudKit = services.cloudKitIfAvailable, settings.hasSyncedMemberID {
+                let zone = await cloudKit.ownZoneFieldsForProbe(ownerMemberID: settings.currentMemberID)
+                if zone != last {
+                    last = zone
+                    NSLog("%@ zoneWatch cloud=[%@] device=%@", diag, zone, TimeZone.autoupdatingCurrent.identifier)
+                }
+            }
+            lookedAt = .now
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    private static var heardZoneChange = false
+
+    private static func moveDevice(
+        to zone: String, moment: ShareCalLaunchDiagnosticPolicy.MoveMoment, settings: SettingsStore
+    ) async {
+        let center = NotificationCenter.default
+        let observer = center.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                heardZoneChange = true
+                NSLog("%@ moveDevice heard NSSystemTimeZoneDidChange", diag)
+            }
+        }
+        // Past the launch's own sync, so that the next one can only come from the move.
+        try? await Task.sleep(for: .seconds(10))
+        while settings.syncPhase == .syncing { try? await Task.sleep(for: .milliseconds(200)) }
+
+        var task = UIBackgroundTaskIdentifier.invalid
+        if moment == .background {
+            NSLog("%@ moveDevice ready", diag)
+            for await _ in center.notifications(named: UIApplication.didEnterBackgroundNotification).map({ _ in () }) { break }
+            task = UIApplication.shared.beginBackgroundTask()
+            try? await Task.sleep(for: .seconds(2))
+        }
+        heardZoneChange = false
+        let before = TimeZone.autoupdatingCurrent.identifier
+        setenv("TZ", zone, 1)
+        NSLog("%@ moveDevice moved from=%@ to=%@ state=%@", diag, before, zone,
+              UIApplication.shared.applicationState == .background ? "background" : "foreground")
+        guard moment == .foreground else {
+            UIApplication.shared.endBackgroundTask(task)
+            return   // The observer stays: coming back may bring the notification.
+        }
+        // The script sends the simulator the signal iOS sends when the zone changes. If
+        // Foundation makes no notification of it here, the test posts that one itself.
+        try? await Task.sleep(for: .seconds(15))
+        center.removeObserver(observer)
+        if !heardZoneChange {
+            NSLog("%@ moveDevice posts NSSystemTimeZoneDidChange itself", diag)
+            center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        }
     }
     #endif
 

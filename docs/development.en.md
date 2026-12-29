@@ -264,7 +264,8 @@ Mac agreeing with each other. The Owner simulator and the Mac app use one test A
 the Partner simulator watches. The script unchecks and rechecks a throwaway calendar from
 either device, the last checked calendar included, and asserts that the other device's switch
 follows, that the partner's copy is cleared and comes back as the same record, and that no
-event gets a second record.
+event gets a second record. It then sets the time zone the partner sees on the iPhone, turns
+it off on the Mac, and asserts that both devices agree and stop writing.
 
 The Mac app runs in a separate macOS user, never in yours: there it would sync your own
 iCloud and calendars. Set that user up once:
@@ -290,6 +291,7 @@ OurDays in Applications is the released version and uses Production.
 
 Not covered:
 
-- The Settings screen: the script flips the calendar's switch in code.
+- The Settings screens: the script flips the switches in code.
+- An iPhone and a Mac in different time zones: both read this computer's.
 - Pushes: every step launches the app and syncs.
 - Two iPhones of one Apple ID, real iPhones, and the Production environment.

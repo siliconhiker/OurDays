@@ -210,11 +210,54 @@ uncheck_last() { # uncheck_last <step> <device that acts> <device that follows>
 uncheck_last "owner-last" "$OWNER_UDID" "$MAC"
 uncheck_last "mac-last" "$MAC" "$OWNER_UDID"
 
-# ---------- 5. Clean up ----------
+# ---------- 5. The zone my partner sees, set on either device (calendar-ux-fixes decision 0008) ----------
+# zone_line <device> <step> [launch argument...]: sets the zone or only reads it, syncs, and
+# prints the app's line.
+zone_line() {
+  local device="$1" step="$2" line; shift 2
+  [ $# -gt 0 ] || set -- -ShareCalProbeOwnZone
+  launch_app "$device" "$(log_name "$device" "$step")" "$@"
+  line="$(wait_for_console "$CONSOLE_LOG" "ShareCalDiag ownZone " $DIAG_TIMEOUT "$step: $(label "$device") reads the zone settings" | tail -1 | tr -d '\r')"
+  [[ "$line" != *" sync=failed" ]] || fail "$step: $(label "$device")'s sync failed. Log: ${line##* mode=}"
+  echo "$line"
+}
+zone_in_cloud() { sed -n 's/.*ShareCalDiag ownZone \(.*\) me=.*/\1/p'; }   # the record's two fields
+# zone_is <step> <mode> <zone in the cloud> <what the partner shows> <device that acted> <device that follows>:
+# both of my devices have the mode, and further syncs of either leave the record alone.
+zone_is() {
+  local step="$1" mode="$2" zone="$3" shown="$4" acted="$5" follows="$6" line first now device round
+  line="$(zone_line "$follows" "$step-follows")"
+  echo "$line" | grep -qF " mode=$mode " || fail "$step: $(label "$follows") did not take over mode=$mode. Log: ${line##* mode=}"
+  first="$(echo "$line" | zone_in_cloud)"
+  [[ "$first" == "timeZoneIdentifier=$zone "* ]] || fail "$step: the cloud should say $zone. It says: $first"
+  for round in 1 2; do
+    for device in "$acted" "$follows"; do
+      line="$(zone_line "$device" "$step-again$round")"
+      echo "$line" | grep -qF " mode=$mode " || fail "$step: $(label "$device") lost mode=$mode. Log: ${line##* mode=}"
+      now="$(echo "$line" | zone_in_cloud)"
+      [ "$now" = "$first" ] || fail "$step: $(label "$device") wrote the zone again: '$first' became '$now'"
+    done
+  done
+  line="$(zone_line "$PARTNER_UDID" "$step-partner")"
+  echo "$line" | grep -qF " partnerZone=$shown " || fail "$step: the partner should show $shown. Log: ${line##* mode=}"
+  log "$step: Owner and Mac agree on $mode, the partner shows $shown, nothing was written twice ✓"
+}
+log "Zone: the iPhone follows its own zone..."
+HERE="$(zone_line "$OWNER_UDID" "zone-follow" -ShareCalSetOwnZone following | zone_in_cloud | sed -n 's/^timeZoneIdentifier=\([^ ]*\) .*/\1/p')"
+[ -n "$HERE" ] && [ "$HERE" != "none" ] || fail "the iPhone did not report its zone"
+zone_is "zone-follow" following "$HERE" "synced:$HERE" "$OWNER_UDID" "$MAC"
+log "Zone: the iPhone fixes London..."
+zone_line "$OWNER_UDID" "zone-pin" -ShareCalSetOwnZone Europe/London >/dev/null
+zone_is "zone-pin" pinned:Europe/London Europe/London synced:Europe/London "$OWNER_UDID" "$MAC"
+log "Zone: the Mac turns it off..."
+zone_line "$MAC" "zone-off" -ShareCalSetOwnZone off >/dev/null
+zone_is "zone-off" off Europe/London stopped:Europe/London "$MAC" "$OWNER_UDID"
+
+# ---------- 6. Clean up ----------
 log "Owner: removing the second calendar..."
 launch_app "$OWNER_UDID" "same-cleanup-owner" -ShareCalRemoveSmokeCalendar
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag removeSmokeCalendar succeeded count=1" $DIAG_TIMEOUT "owner removes the calendar" >/dev/null
 for udid in "$OWNER_UDID" "$PARTNER_UDID"; do xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true; done
 launch_mac_app quit
 
-log "✅ PASS with the Mac app as my second device: one record per event, a calendar unchecked or checked again on the iPhone or the Mac follows on the other, its event leaves the partner and comes back with the comments, and unchecking the last calendar reaches the other device both ways."
+log "✅ PASS with the Mac app as my second device: one record per event, a calendar unchecked or checked again on the iPhone or the Mac follows on the other, its event leaves the partner and comes back with the comments, unchecking the last calendar reaches the other device both ways, and the zone my partner sees is one setting on both."

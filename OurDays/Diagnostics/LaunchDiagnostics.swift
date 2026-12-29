@@ -271,6 +271,9 @@ enum ShareCalLaunchDiagnostics {
             )
         }
         #if DEBUG
+        if let mode = ShareCalLaunchDiagnosticPolicy.ownZoneMode(arguments: arguments) {
+            await setOwnZone(mode, services: services, settings: settings, modelContext: modelContext)
+        }
         if ShareCalLaunchDiagnosticPolicy.shouldProbeOwnZone(arguments: arguments) {
             await probeOwnZone(services: services, settings: settings, modelContext: modelContext)
         }
@@ -418,10 +421,24 @@ enum ShareCalLaunchDiagnostics {
     private static let diag = ShareCalLaunchDiagnosticPolicy.diagnosticLogPrefix
 
     #if DEBUG
+    /// The switch and the picker on the dual time zone page, without the page.
+    private static func setOwnZone(
+        _ mode: OwnZoneReportPolicy.Mode, services: AppServices, settings: SettingsStore, modelContext: ModelContext
+    ) async {
+        while settings.syncPhase == .syncing { try? await Task.sleep(for: .milliseconds(200)) }
+        guard settings.hasOwnZoneReader else {
+            NSLog("%@ setOwnZone failed: not paired both ways, so the page has no switch", diag)
+            return
+        }
+        settings.setOwnZoneMode(mode)
+        await probeOwnZone(services: services, settings: settings, modelContext: modelContext)
+    }
+
     private static func probeOwnZone(
         services: AppServices, settings: SettingsStore, modelContext: ModelContext
     ) async {
         await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
+        let phase = settings.syncPhase
         let zone: String
         if let cloudKit = services.cloudKitIfAvailable, settings.hasSyncedMemberID {
             zone = await cloudKit.ownZoneFieldsForProbe(ownerMemberID: settings.currentMemberID)
@@ -429,8 +446,12 @@ enum ShareCalLaunchDiagnostics {
             zone = "not read (no CloudKit or no member ID)"
         }
         NSLog(
-            "%@ ownZone %@ me=%@ participants=[%@] partner=%@", diag, zone, settings.currentMemberID,
-            settings.outgoingShareParticipantIDs.joined(separator: ","), settings.partnerShareOwnerID ?? "none"
+            "%@ ownZone %@ me=%@ participants=[%@] partner=%@ mode=%@ partnerZone=%@ sync=%@",
+            diag, zone, settings.currentMemberID,
+            settings.outgoingShareParticipantIDs.joined(separator: ","), settings.partnerShareOwnerID ?? "none",
+            ShareCalLaunchDiagnosticPolicy.ownZoneModeDescription(settings.ownZoneMode),
+            ShareCalLaunchDiagnosticPolicy.partnerZoneDescription(settings.calendarDisplay, now: .now),
+            phase.rawValue
         )
     }
     #endif

@@ -107,6 +107,10 @@ enum ShareCalLaunchDiagnosticPolicy {
     /// who my partner is, to check that the zone is there only for that one person. DEBUG
     /// builds only.
     static let probeOwnZoneArgument = "-ShareCalProbeOwnZone"
+    /// Set the zone my partner sees the way the settings page does, sync, then log the same
+    /// line as the probe: `following`, `off`, or the identifier of a zone to fix. DEBUG
+    /// builds only.
+    static let setOwnZoneArgument = "-ShareCalSetOwnZone"
     /// Unchecked-calendar smoke (pairing-sync-integrity decision 0026): create the throwaway
     /// `smokeCalendarTitle` calendar holding one event with this title, a location and
     /// notes, and check it the way Settings does, WITHOUT syncing. DEBUG builds only.
@@ -157,6 +161,35 @@ enum ShareCalLaunchDiagnosticPolicy {
 
     static func shouldProbeOwnZone(arguments: [String]) -> Bool {
         arguments.contains(probeOwnZoneArgument)
+    }
+
+    static func ownZoneMode(arguments: [String]) -> OwnZoneReportPolicy.Mode? {
+        guard let value = value(after: setOwnZoneArgument, arguments: arguments) else { return nil }
+        switch value {
+        case "following": return .following
+        case "off": return .off
+        default: return TimeZone(identifier: value) == nil ? nil : .pinned(value)
+        }
+    }
+
+    static func ownZoneModeDescription(_ mode: OwnZoneReportPolicy.Mode?) -> String {
+        switch mode {
+        case nil: "none"
+        case .off: "off"
+        case .following: "following"
+        case .pinned(let identifier): "pinned:\(identifier)"
+        }
+    }
+
+    /// What this device shows of the partner's zone, in one word for a script.
+    static func partnerZoneDescription(_ display: CalendarDisplayPreferences, now: Date) -> String {
+        switch display.partnerZoneStatus(now: now) {
+        case .synced: "synced:\(display.partnerZone?.identifier ?? "none")"
+        case .overridden: "overridden"
+        case .notSynced(.neverReported): "neverReported"
+        case .notSynced(.expired(let zone)): "expired:\(zone.identifier)"
+        case .notSynced(.stopped(let zone)): "stopped:\(zone.identifier)"
+        }
     }
 
     static func shouldRunSharedReadProbe(arguments: [String]) -> Bool {

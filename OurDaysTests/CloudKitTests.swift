@@ -1475,6 +1475,17 @@ final class ShareCalLaunchDiagnosticPolicyTests: XCTestCase {
         }
     }
 
+    func testParsesOwnZoneModeToSet() {
+        func mode(_ value: String) -> OwnZoneReportPolicy.Mode? {
+            ShareCalLaunchDiagnosticPolicy.ownZoneMode(arguments: ["ShareCal", "-ShareCalSetOwnZone", value])
+        }
+        XCTAssertEqual(mode("following"), .following)
+        XCTAssertEqual(mode("off"), .off)
+        XCTAssertEqual(mode("Europe/London"), .pinned("Europe/London"))
+        XCTAssertNil(mode("Nowhere/Land"))
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.ownZoneMode(arguments: ["ShareCal", "-ShareCalSetOwnZone"]))
+    }
+
     func testParsesAcceptShareURLArgumentValue() {
         XCTAssertEqual(
             ShareCalLaunchDiagnosticPolicy.acceptShareURL(

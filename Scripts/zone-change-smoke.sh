@@ -116,7 +116,8 @@ in_background() {
   [ "$(watched | wc -l)" = "$seen" ] || log "$step: note: the zone was already reported in the background"
   xcrun simctl launch "$OWNER_UDID" "$BUNDLE_ID" >/dev/null
   arrives "$step" "$zone" 120
-  paused="$(grep -F "ShareCalDiag zoneWatch paused=" "$CONSOLE_LOG" | tail -1 | tr -d '\r')"
+  # No such line when iOS suspended the app in the middle of a cloud read: not a failure.
+  paused="$(grep -F "ShareCalDiag zoneWatch paused=" "$CONSOLE_LOG" | tail -1 | tr -d '\r' || true)"
   if [ -n "$paused" ]; then
     log "$step: iOS had suspended the app (${paused##*zoneWatch }); it reported $zone after coming back ✓"
   else
@@ -130,7 +131,9 @@ in_background "background-long" Asia/Tokyo with 90
 
 # ---------- 5. A joint event on the screen says its new time ----------
 log "Both have a joint event today..."
-launch_app "$OWNER_UDID" "zone-invite" -ShareCalSeedInvitation
+JOINT_TITLE="Zone Joint Event $$"
+launch_app "$OWNER_UDID" "zone-invite" -ShareCalSeedCalendarEvent -ShareCalSeedCalendarEventTitle "$JOINT_TITLE" \
+  -ShareCalSeedInvitation -ShareCalSeedInvitationTitle "$JOINT_TITLE"
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag seedInvitation succeeded" $DIAG_TIMEOUT "Owner invites" >/dev/null
 launch_app "$PARTNER_UDID" "zone-accept" -ShareCalAcceptInvitation
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag acceptInvitation succeeded" $DIAG_TIMEOUT "Partner accepts" >/dev/null
@@ -138,8 +141,14 @@ log "Owner has it on the screen and lands in New York..."
 rm -rf "${SHOTS:?}/joint-event"
 MOVED=0
 TEST_RUNNER_SHARECAL_SMOKE_NAME=SmokeOwner TEST_RUNNER_SHARECAL_SMOKE_MOVE_TO=America/New_York \
+  TEST_RUNNER_SHARECAL_SMOKE_TITLE="$JOINT_TITLE" \
   run_ui_test "$OWNER_UDID" testJointEventsSayTheTimeOfTheNewZone "$DERIVED/joint-event.xcresult" && MOVED=1
 xcrun xcresulttool export attachments --path "$DERIVED/joint-event.xcresult" --output-path "$SHOTS/joint-event" >/dev/null || true
+# Also after a failure: events of several runs side by side leave no room for their times.
+for udid in "$OWNER_UDID" "$PARTNER_UDID"; do
+  launch_app "$udid" "zone-joint-cleanup" -ShareCalDeleteCalendarEventTitled "$JOINT_TITLE" -ShareCalForceSync
+  wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "$(label "$udid") deletes the joint event" >/dev/null
+done
 [ "$MOVED" = 1 ] || fail "a joint event still says the time of the old zone, or the test could not read it (screenshots in $SHOTS/joint-event)"
 log "Owner: the joint event says its New York time ✓"
 

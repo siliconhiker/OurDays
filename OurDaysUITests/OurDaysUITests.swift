@@ -303,7 +303,7 @@ final class OurDaysUITests: XCTestCase {
     /// still showed the old time, so this reads the picture.
     func testJointEventsSayTheTimeOfTheNewZone() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let zone = environment["SHARECAL_SMOKE_MOVE_TO"] else {
+        guard let zone = environment["SHARECAL_SMOKE_MOVE_TO"], let title = environment["SHARECAL_SMOKE_TITLE"] else {
             throw XCTSkip("Runs only inside Scripts/zone-change-smoke.sh on a paired device.")
         }
         let app = XCUIApplication()
@@ -312,49 +312,53 @@ final class OurDaysUITests: XCTestCase {
             "-ShareCalForceSync", "-ShareCalMoveDevice", "background", zone
         ]
         app.launch()
-        let joint = app.buttons.matching(NSPredicate(format: "label ENDSWITH ', 共同' OR label ENDSWITH ', Together'"))
+        let isJoint = NSPredicate(format: "label BEGINSWITH %@ AND (label ENDSWITH ', 共同' OR label ENDSWITH ', Together')", title)
+        let joint = app.buttons.matching(isJoint).firstMatch
+        let timeline = app.scrollViews.containing(isJoint).firstMatch
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let deadline = Date(timeIntervalSinceNow: 120)
-        while !joint.firstMatch.waitForExistence(timeout: 3) && Date() < deadline {
+        while !joint.waitForExistence(timeout: 3) && Date() < deadline {
             dismissBlockingModal(app: app, springboard: springboard)
         }
-        XCTAssertTrue(joint.firstMatch.exists, "The day view must show a joint event.")
-        let before = try jointTimes(joint, in: app, step: "before")
-
+        XCTAssertTrue(joint.exists, "The day view must show the joint event '\(title)'.")
         // The app moves only once it is done syncing; the log line that says so isn't visible here.
         Thread.sleep(forTimeInterval: 45)
+        let before = try startTime(of: joint, in: timeline, app: app, step: "before")
+
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 10)
         app.activate()
-        XCTAssertTrue(joint.firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(joint.waitForExistence(timeout: 30))
         Thread.sleep(forTimeInterval: 5)
-        let after = try jointTimes(joint, in: app, step: "after")
+        let after = try startTime(of: joint, in: timeline, app: app, step: "after")
         XCTAssertNotEqual(before, after, "The phone did not change zones.")
     }
 
-    /// The start times the labels of the joint events name, after checking that each block on
-    /// the screen shows its own.
-    private func jointTimes(_ joint: XCUIElementQuery, in app: XCUIApplication, step: String) throws -> [String] {
-        for _ in 0..<8 where !joint.firstMatch.isHittable {
-            if joint.firstMatch.frame.midY > app.frame.midY { app.swipeUp() } else { app.swipeDown() }
+    /// The start time in the label of the joint event, after checking that its block on the
+    /// screen shows the same one.
+    private func startTime(of joint: XCUIElement, in timeline: XCUIElement, app: XCUIApplication, step: String) throws -> String {
+        // `isHittable` is also true for a block that is mostly scrolled away under the header,
+        // and its picture then shows the header: bring the whole block between header and tabs.
+        var visible = timeline.frame
+        visible.size.height = min(visible.maxY, app.tabBars.firstMatch.frame.minY) - visible.minY
+        for _ in 0..<8 where !visible.contains(joint.frame) {
+            let distance = min(max(visible.midY - joint.frame.midY, -visible.height / 3), visible.height / 3)
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: visible.midX, dy: visible.midY))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "joint-events-\(step)"
+        screenshot.name = "joint-event-\(step)"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        XCTAssertTrue(visible.contains(joint.frame), "\(step): the joint event could not be scrolled into view.")
 
-        var starts: [String] = []
-        for block in joint.allElementsBoundByIndex where block.isHittable {
-            let start = try XCTUnwrap(clockTimes(in: block.label).first, "No time in '\(block.label)'")
-            let request = VNRecognizeTextRequest()
-            request.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: XCTUnwrap(block.screenshot().image.cgImage)).perform([request])
-            let shown = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-            XCTAssertTrue(clockTimes(in: shown).contains(start), "\(step): the block says '\(shown)', it should say \(start).")
-            starts.append(start)
-        }
-        XCTAssertFalse(starts.isEmpty, "\(step): no joint event is on the screen.")
-        return starts.sorted()
+        let start = try XCTUnwrap(clockTimes(in: joint.label).first, "No time in '\(joint.label)'")
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: XCTUnwrap(joint.screenshot().image.cgImage)).perform([request])
+        let shown = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        XCTAssertEqual(clockTimes(in: shown).first, start, "\(step): the block says '\(shown)', it should say \(start).")
+        return start
     }
 
     private func clockTimes(in text: String) -> [String] {

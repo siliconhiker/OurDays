@@ -298,10 +298,13 @@ struct SyncCoordinator {
                 accessRequests: localAccessRequests
             )
             let window = CalendarSharingWindowPolicy.enclosingInterval(for: sharingWindows)
+            // One selection for the whole sync: the switches can change while it waits on
+            // CloudKit, and events read by one selection must not be judged by another.
+            let selectedCalendarIDs = settings.selectedCalendarIDs
             let sourceEvents = calendarAccess.events(
                 from: window.start,
                 to: window.end,
-                selectedCalendarIDs: settings.selectedCalendarIDs
+                selectedCalendarIDs: selectedCalendarIDs
             )
             timing.mark("localEventsFetched count=\(sourceEvents.count)")
             let existingShadows = try modelContext.fetch(FetchDescriptor<LocalEventShadow>())
@@ -348,7 +351,7 @@ struct SyncCoordinator {
             }
             let sharedEvents = EventMirrorService.sharedEvents(
                 sourceEvents,
-                selectedCalendarIDs: settings.selectedCalendarIDs,
+                selectedCalendarIDs: selectedCalendarIDs,
                 sharingWindows: sharingWindows
             )
             let stableKeys = EventStableKeyPolicy.stableKeys(for: sharedEvents)
@@ -357,7 +360,7 @@ struct SyncCoordinator {
             let confirmedTombstoneKeys = confirmedKeys.subtracting(confirmedLiveKeys)
             let ownCalendarIDs = calendarAccess.authorizationState().canReadEvents
                 ? Set(calendarAccess.calendars().map(\.id))
-                : settings.selectedCalendarIDs
+                : selectedCalendarIDs
             // Before starting a record for an event it hasn't uploaded yet, the iPhone looks
             // for one by stable key (one query, only then): while a Mac of mine uploads, or
             // when uploaded events seem to vanish in the same sync (their identifiers
@@ -413,7 +416,7 @@ struct SyncCoordinator {
             }
             let mirrors = eventMirrorService.makeMirrors(
                 from: sourceEvents,
-                selectedCalendarIDs: settings.selectedCalendarIDs,
+                selectedCalendarIDs: selectedCalendarIDs,
                 ownerMemberID: settings.currentMemberID,
                 visibility: settings.defaultVisibility,
                 sharingWindows: sharingWindows,
@@ -424,7 +427,7 @@ struct SyncCoordinator {
             // pairing still upload once a partner exists.
             let activeShadows = eventMirrorService.makeShadows(
                 from: sourceEvents,
-                selectedCalendarIDs: settings.selectedCalendarIDs,
+                selectedCalendarIDs: selectedCalendarIDs,
                 uploadedAt: nil,
                 sharingWindows: sharingWindows,
                 keptKeys: keptKeys
@@ -434,7 +437,7 @@ struct SyncCoordinator {
             let deletedShadows = eventMirrorService.deletedShadows(
                 existingEventKeys: currentMirrorKeys,
                 shadows: retainedShadows,
-                selectedCalendarIDs: settings.selectedCalendarIDs,
+                selectedCalendarIDs: selectedCalendarIDs,
                 syncWindow: window
             )
             let deletedMirrorsFromShadows = eventMirrorService.deletedMirrorTombstones(
@@ -445,7 +448,7 @@ struct SyncCoordinator {
             let deletedMirrorsFromExistingLocalState = eventMirrorService.deletedMirrorTombstones(
                 existingEventKeys: currentMirrorKeys,
                 existingMirrors: retainedLocalMirrors,
-                selectedCalendarIDs: settings.selectedCalendarIDs,
+                selectedCalendarIDs: selectedCalendarIDs,
                 syncWindow: window,
                 deletedAt: syncedAt
             )
@@ -635,7 +638,7 @@ struct SyncCoordinator {
                     reconciledTombstones = eventMirrorService.deletedMirrorTombstones(
                         existingEventKeys: currentMirrorKeys,
                         existingMirrors: cloudOwnMirrors,
-                        selectedCalendarIDs: settings.selectedCalendarIDs,
+                        selectedCalendarIDs: selectedCalendarIDs,
                         syncWindow: window,
                         deletedAt: syncedAt
                     )
@@ -726,6 +729,8 @@ struct SyncCoordinator {
                 async let accessRequestsTask = cloudKit.fetchCalendarAccessRequests(sharedZoneIDs: activeSharedZoneIDs)
                 async let sharedMirrorsTask = cloudKit.fetchSharedEventMirrors(sharedZoneIDs: activeSharedZoneIDs)
                 async let commentsTask = cloudKit.fetchEventCommentsByZone(sharedZoneIDs: activeSharedZoneIDs)
+                // My own zone after the writes above; shares its download with the comments.
+                async let ownMirrorsTask = cloudKit.fetchOwnEventMirrors(currentMemberID: settings.currentMemberID)
                 async let invitationsTask = cloudKit.fetchEventInvitations(sharedZoneIDs: activeSharedZoneIDs)
                 async let memberProfilesTask = cloudKit.fetchMemberProfiles(sharedZoneIDs: activeSharedZoneIDs)
                 if isRunningOnMac, let cloudOwnMirrors {
@@ -811,6 +816,26 @@ struct SyncCoordinator {
                 )
                 try upsert(invitations: cloudInvitations, modelContext: modelContext)
                 timing.mark("cloudInvitationsFetched count=\(cloudInvitations.count)")
+                let ownMirrorsAfterWrites = try await ownMirrorsTask
+                // Only with my other devices' selection taken in: an old one here could take
+                // back, or put back, what I changed there.
+                if let calendars = relayedSettings?.calendars {
+                    try await withdrawUncheckedCalendars(
+                        CalendarWithdrawalPolicy.plan(
+                            cloudOwnMirrors: ownMirrorsAfterWrites,
+                            generated: mirrors,
+                            currentKeys: currentMirrorKeys,
+                            shadows: try modelContext.fetch(FetchDescriptor<LocalEventShadow>()),
+                            sharedCalendarIDs: selectedCalendarIDs.union(settings.selectedCalendarIDs),
+                            calendars: calendars,
+                            selectionIsDeliberate: (settings.calendarSelectionUpdatedAt ?? .distantPast) > .distantPast,
+                            syncStartedAt: syncedAt
+                        ),
+                        cloudKit: cloudKit,
+                        modelContext: modelContext
+                    )
+                    timing.mark("cloudUncheckedCalendarsWithdrawn")
+                }
                 try ShareCalLocalDataCleanupService.purgeForeignPartnerData(
                     currentMemberID: settings.currentMemberID,
                     partnerID: resolution.partnerID,
@@ -890,7 +915,7 @@ struct SyncCoordinator {
                 // until the cloud delete succeeds, so a failure is retried next sync.
                 let expiredTombstones = EventTombstonePurgePolicy.expiredTombstones(
                     localOwnMirrors: try localMirrors(ownerMemberID: settings.currentMemberID, modelContext: modelContext),
-                    cloudOwnMirrors: cloudOwnMirrors,
+                    cloudOwnMirrors: ownMirrorsAfterWrites,
                     liveKeys: currentMirrorKeys,
                     confirmedKeys: confirmedKeys,
                     ownCalendarIDs: ownCalendarIDs,
@@ -1011,13 +1036,14 @@ struct SyncCoordinator {
         do {
             let cloud = try await cloudKit.fetchOwnSettings()
             let merged = OwnSettingsRelayMergePolicy.merge(
-                local: settings.relayedSettingsSnapshot(calendars: calendars),
+                local: settings.relayedSettingsSnapshot(calendars: calendars, cloudCalendars: cloud?.calendars),
                 cloud: cloud
             )
             settings.adoptRelayedSettings(merged, calendars: calendars)
             if OwnSettingsRelayMergePolicy.needsUpload(merged: merged, cloud: cloud) {
                 try await cloudKit.saveOwnSettings(merged)
             }
+            settings.rememberRelayedCalendars(merged, calendars: calendars)
             return (merged, calendars)
         } catch {
             syncInfo("relayOwnSettings failed error=\(describeCloudKitFailure(error))")
@@ -1240,6 +1266,27 @@ struct SyncCoordinator {
         let existingMirrors = try modelContext.fetch(FetchDescriptor<EventMirror>())
         for mirror in existingMirrors where mirrorKeys.contains(mirror.mirrorKey) {
             modelContext.delete(mirror)
+        }
+        try modelContext.save()
+    }
+
+    /// Carries out a `CalendarWithdrawalPolicy` plan. The local rows change only once the
+    /// cloud has, so a failure leaves everything to be found again next sync.
+    private func withdrawUncheckedCalendars(
+        _ plan: CalendarWithdrawalPolicy.Plan,
+        cloudKit: CloudKitCoupleSpaceService,
+        modelContext: ModelContext
+    ) async throws {
+        let uploads = plan.withdrawals + plan.restorations
+        if !uploads.isEmpty {
+            syncInfo("foregroundSync unchecked calendars withdrawn=\(plan.withdrawals.count) restored=\(plan.restorations.count)")
+            try await cloudKit.saveMirrorsForSync(uploads)
+        }
+        try upsert(mirrors: uploads + plan.settledMirrors, modelContext: modelContext)
+        let goneKeys = plan.settledShadowKeys.union(plan.withdrawals.map(\.mirrorKey))
+        guard !goneKeys.isEmpty else { return }
+        for shadow in try modelContext.fetch(FetchDescriptor<LocalEventShadow>()) where goneKeys.contains(shadow.id) {
+            shadow.isTombstone = true
         }
         try modelContext.save()
     }

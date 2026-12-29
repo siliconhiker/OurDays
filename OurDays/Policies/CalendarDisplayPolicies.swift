@@ -98,7 +98,8 @@ enum DateFormatterCache {
 
 /// A view draws a time once and keeps it until something it was given changes; the phone
 /// landing in another time zone changes nothing of an event. So a view that shows a time takes
-/// the zone from `@Environment(\.timeZone)` and formats with it: SwiftUI then draws it anew.
+/// the zone from `@Environment(\.timeZone)`, where `RootView` puts the current one, and
+/// formats with it: SwiftUI then draws it anew.
 extension Date.FormatStyle {
     func inZone(_ zone: TimeZone) -> Self {
         var style = self

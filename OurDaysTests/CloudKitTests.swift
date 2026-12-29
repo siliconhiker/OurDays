@@ -1326,6 +1326,34 @@ final class ShareCalLaunchDiagnosticPolicyTests: XCTestCase {
         XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.smokeCalendarSelection(arguments: ["-ShareCalCheckSmokeCalendar"]), true)
         XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.smokeCalendarSelection(arguments: ["-ShareCalUncheckSmokeCalendar"]), false)
         XCTAssertTrue(ShareCalLaunchDiagnosticPolicy.shouldRemoveSmokeCalendar(arguments: ["-ShareCalRemoveSmokeCalendar"]))
+        XCTAssertTrue(ShareCalLaunchDiagnosticPolicy.shouldCheckOnlySmokeCalendar(arguments: ["-ShareCalCheckOnlySmokeCalendar"]))
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.smokeCalendarSelection(arguments: ["-ShareCalCheckOnlySmokeCalendar"]))
+        XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.probeSmokeCalendarEventTitle(arguments: ["-ShareCalProbeSmokeCalendar", "Trip"]), "Trip")
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.probeSmokeCalendarEventTitle(arguments: arguments))
+        XCTAssertTrue(ShareCalLaunchDiagnosticPolicy.shouldStampMacUploads(arguments: ["-ShareCalStampMacUploads"]))
+    }
+
+    /// The two-devices smoke fails on a twin: a second live record of one event, which the
+    /// partner would see twice.
+    func testLiveTwinsAreOtherLiveRecordsOfTheSameEvent() {
+        func record(_ key: String, stableKey: String?, isDeleted: Bool = false) -> EventMirror {
+            EventMirror(
+                ownerMemberID: "_me", mirrorKey: key, sourceCalendarID: "smoke", sourceCalendarTitle: "Smoke",
+                occurrenceStartDate: .distantPast, startDate: .distantPast, endDate: .distantPast, isAllDay: false,
+                timeZoneIdentifier: "Asia/Shanghai", title: "Trip", location: nil, notes: nil, urlString: nil,
+                calendarColorHex: "#FF2D55", visibilityRawValue: EventVisibility.fullDetails.rawValue,
+                deletedAt: isDeleted ? .distantPast : nil, cloudKitRecordName: key, stableKey: stableKey
+            )
+        }
+        let records = [
+            record("a", stableKey: "s1:x", isDeleted: true), record("b", stableKey: "s1:x"),
+            record("c", stableKey: "s1:x", isDeleted: true), record("d", stableKey: "s1:y"),
+            record("e", stableKey: nil), record("f", stableKey: ""), record("g", stableKey: "")
+        ]
+        XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.liveTwinCount(of: "a", in: records), 1)
+        XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.liveTwinCount(of: "b", in: records), 0)
+        XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.liveTwinCount(of: "f", in: records), 0, "an empty key says nothing")
+        XCTAssertEqual(ShareCalLaunchDiagnosticPolicy.liveTwinCount(of: "missing", in: records), 0)
     }
 
     func testParsesSeriesSmokeArguments() {

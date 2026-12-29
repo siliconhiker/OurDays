@@ -223,6 +223,29 @@ final class CalendarAccessService {
         smokeEKCalendars().first.map(descriptor(from:))
     }
 
+    /// Test-harness only: the throwaway calendar another device of the same Apple ID made,
+    /// once iCloud Calendar has brought exactly one with this event here (an earlier run's
+    /// may still be on its way out). A simulator gets no pushes, so keep asking.
+    func waitForSmokeCalendar(eventTitle: String, timeout: TimeInterval) async -> CalendarDescriptor? {
+        let deadline = Date.now.addingTimeInterval(timeout)
+        while true {
+            eventStore.refreshSourcesIfNecessary()
+            let calendars = smokeEKCalendars()
+            if calendars.count == 1 {
+                let predicate = eventStore.predicateForEvents(
+                    withStart: .now.addingTimeInterval(-2 * 24 * 60 * 60),
+                    end: .now.addingTimeInterval(2 * 24 * 60 * 60),
+                    calendars: calendars
+                )
+                if eventStore.events(matching: predicate).contains(where: { $0.title == eventTitle }) {
+                    return descriptor(from: calendars[0])
+                }
+            }
+            guard Date.now < deadline else { return nil }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
     /// Test-harness only: a fresh throwaway calendar with one event in it.
     func createSmokeCalendar(eventTitle: String, now: Date = .now) throws -> CalendarDescriptor {
         try removeSmokeCalendar()

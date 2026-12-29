@@ -137,9 +137,22 @@ final class SimulatorICloudSignInTests: XCTestCase {
 
         var typedAppleID = false
         var typedPassword = false
-        let deadline = Date(timeIntervalSinceNow: 300)
+        var isWaitingForCode = false
+        var deadline = Date(timeIntervalSinceNow: 300)
         while Date() < deadline {
             if isSignedInOnRoot() { log("Signed in as \(appleID)."); return }
+
+            // A device new to this Apple ID: only a person can enter the code, so touch
+            // nothing (the steps below would close the sheet) and give them time.
+            if isAskingForVerificationCode() {
+                if !isWaitingForCode {
+                    isWaitingForCode = true
+                    deadline = Date(timeIntervalSinceNow: 900)
+                    log("Waiting for a person to type the verification code on the simulator (15 minutes).")
+                }
+                sleep(3)
+                continue
+            }
 
             // Some versions first ask how to sign in.
             // iOS 26: "Use Another Apple Device" / "Sign in Manually" cards (cells with
@@ -191,7 +204,7 @@ final class SimulatorICloudSignInTests: XCTestCase {
             goToSettingsRootIfIdle()
         }
         dump("sign-in-timeout")
-        XCTFail("Sign-in did not finish within 5 minutes. If Settings asked for a verification code, sign in by hand once; later re-logins on this simulator skip it.")
+        XCTFail("Sign-in did not finish in time. If Settings asked for a verification code, sign in by hand once; later re-logins on this simulator skip it.")
     }
 
     // MARK: - Screen recognition
@@ -218,6 +231,12 @@ final class SimulatorICloudSignInTests: XCTestCase {
         if row.waitForExistence(timeout: 3) { return row }
         let button = settings.buttons.matching(predicate).firstMatch
         return button.exists ? button : nil
+    }
+
+    private func isAskingForVerificationCode() -> Bool {
+        let predicate = NSPredicate(format:
+            "label CONTAINS[c] 'verification code' OR label CONTAINS[c] 'two-factor' OR label CONTAINS '验证码' OR label CONTAINS '双重认证'")
+        return settings.staticTexts.matching(predicate).firstMatch.exists
     }
 
     private func isSignedInOnRoot() -> Bool {

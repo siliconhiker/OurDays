@@ -38,6 +38,10 @@ enum ShareCalLaunchDiagnostics {
                 NSLog("%@ seedSmokeCalendarEvent failed: %@", diag, String(describing: error))
             }
         }
+        if ShareCalLaunchDiagnosticPolicy.shouldStampMacUploads(arguments: arguments) {
+            settings.macUploadsOwnEventsAt = OwnSettingsRelayClock.stamp()
+            NSLog("%@ stampMacUploads succeeded", diag)
+        }
         if ShareCalLaunchDiagnosticPolicy.shouldRemoveSmokeCalendar(arguments: arguments) {
             do {
                 let count = try services.calendarAccess.removeSmokeCalendar()
@@ -272,6 +276,14 @@ enum ShareCalLaunchDiagnostics {
         if let isSelected = ShareCalLaunchDiagnosticPolicy.smokeCalendarSelection(arguments: arguments) {
             await selectSmokeCalendar(isSelected, services: services, settings: settings, modelContext: modelContext)
         }
+        if ShareCalLaunchDiagnosticPolicy.shouldCheckOnlySmokeCalendar(arguments: arguments) {
+            await selectSmokeCalendar(
+                true, uncheckingOthers: true, services: services, settings: settings, modelContext: modelContext
+            )
+        }
+        if let title = ShareCalLaunchDiagnosticPolicy.probeSmokeCalendarEventTitle(arguments: arguments) {
+            await probeSmokeCalendar(eventTitle: title, services: services, settings: settings, modelContext: modelContext)
+        }
         if let key = ShareCalLaunchDiagnosticPolicy.probeEventRecordKey(arguments: arguments) {
             await probeEventRecord(key: key, services: services, settings: settings, modelContext: modelContext)
         }
@@ -281,22 +293,59 @@ enum ShareCalLaunchDiagnostics {
     #if DEBUG
     /// Flips the throwaway calendar's switch exactly like the row in Settings, then syncs.
     private static func selectSmokeCalendar(
-        _ isSelected: Bool, services: AppServices, settings: SettingsStore, modelContext: ModelContext
+        _ isSelected: Bool, uncheckingOthers: Bool = false,
+        services: AppServices, settings: SettingsStore, modelContext: ModelContext
     ) async {
         guard let calendar = services.calendarAccess.smokeCalendar() else {
             NSLog("%@ selectSmokeCalendar failed: no smoke calendar on this device", diag)
             return
         }
+        // The launch's own sync may be waiting on CloudKit with the old selection, and falls
+        // back to the ShareCal calendar when it finds none left: flip once it is done.
+        while settings.syncPhase == .syncing { try? await Task.sleep(for: .milliseconds(200)) }
         settings.toggleCalendarSelection(calendar.id, isSelected: isSelected)
+        if uncheckingOthers {
+            for id in settings.selectedCalendarIDs where id != calendar.id {
+                settings.toggleCalendarSelection(id, isSelected: false)
+            }
+        }
         await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
         guard settings.syncPhase != .failed else {
             NSLog("%@ selectSmokeCalendar failed: %@", diag, settings.lastSyncError ?? "sync failed")
             return
         }
         // Read back: the sync relays the selection, which must not undo the flip.
-        let kept = settings.selectedCalendarIDs.contains(calendar.id) == isSelected
-        NSLog("%@ selectSmokeCalendar succeeded selected=%@ keptAfterSync=%@",
-              diag, isSelected ? "true" : "false", kept ? "true" : "false")
+        let kept = uncheckingOthers
+            ? settings.selectedCalendarIDs == [calendar.id]
+            : settings.selectedCalendarIDs.contains(calendar.id) == isSelected
+        // What my other devices will read: 0 once the last calendar is unchecked.
+        let relayed = (try? await services.cloudKit.fetchOwnSettings())?.calendars?.references.count ?? -1
+        NSLog("%@ selectSmokeCalendar succeeded selected=%@ keptAfterSync=%@ relayedCalendars=%d",
+              diag, isSelected ? "true" : "false", kept ? "true" : "false", relayed)
+    }
+
+    /// What this device makes of the throwaway calendar another device of mine created:
+    /// waits for iCloud Calendar to bring it, syncs, then reads the switch.
+    private static func probeSmokeCalendar(
+        eventTitle: String, services: AppServices, settings: SettingsStore, modelContext: ModelContext
+    ) async {
+        let startedAt = Date.now
+        guard let calendar = await services.calendarAccess.waitForSmokeCalendar(
+            eventTitle: eventTitle,
+            timeout: ShareCalLaunchDiagnosticPolicy.smokeCalendarArrivalTimeout
+        ) else {
+            NSLog("%@ probeSmokeCalendar failed: iCloud Calendar did not bring '%@' in time", diag, eventTitle)
+            return
+        }
+        let waited = Int(Date.now.timeIntervalSince(startedAt))
+        await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
+        guard settings.syncPhase != .failed else {
+            NSLog("%@ probeSmokeCalendar failed: %@", diag, settings.lastSyncError ?? "sync failed")
+            return
+        }
+        NSLog("%@ smokeCalendar selected=%@ selectedCount=%d waited=%ds source=%@",
+              diag, settings.selectedCalendarIDs.contains(calendar.id) ? "true" : "false",
+              settings.selectedCalendarIDs.count, waited, calendar.sourceTitle)
     }
 
     /// Syncs, then reads the record back from the cloud (my own zone, else the partner's
@@ -310,7 +359,8 @@ enum ShareCalLaunchDiagnostics {
             let shared = try await services.cloudKit.fetchSharedEventMirrors()
             let local = try modelContext.fetch(FetchDescriptor<EventMirror>())
             NSLog(
-                "%@ eventRecord key=%@ cloud=[%@] local=[%@]", diag, key,
+                "%@ eventRecord key=%@ twins=%d cloud=[%@] local=[%@]", diag, key,
+                ShareCalLaunchDiagnosticPolicy.liveTwinCount(of: key, in: own + shared),
                 ShareCalLaunchDiagnosticPolicy.eventRecordDescription((own + shared).first { $0.mirrorKey == key }),
                 ShareCalLaunchDiagnosticPolicy.eventRecordDescription(local.first {
                     $0.mirrorKey == key && !$0.id.hasPrefix(CalendarDisplayMirrorPolicy.transientIDPrefix)

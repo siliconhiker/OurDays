@@ -115,6 +115,19 @@ enum ShareCalLaunchDiagnosticPolicy {
     /// Either side: sync, then log what the cloud and this device hold for the record with
     /// this mirror key: whether it is deleted, and every field that says what the event is.
     static let probeEventRecordArgument = "-ShareCalProbeEventRecord"
+    /// Two-devices-of-one-Apple-ID smoke (`Scripts/same-account-smoke.sh`). Check the
+    /// throwaway calendar and uncheck every other one, then sync, so that the next
+    /// unchecking is of the last calendar. DEBUG builds only, like the ones below.
+    static let checkOnlySmokeCalendarArgument = "-ShareCalCheckOnlySmokeCalendar"
+    /// Wait until iCloud Calendar has brought the throwaway calendar with the event of this
+    /// title to this device, sync, then log whether the calendar is checked here.
+    static let probeSmokeCalendarArgument = "-ShareCalProbeSmokeCalendar"
+    /// Record that a Mac of mine uploads (`OwnRelayedSettings.macUploadsOwnEventsAt`). An
+    /// iPhone only looks for another device's records while that is so (pairing-sync-integrity
+    /// decision 0017); without it a second iPhone starts a duplicate record for every event.
+    static let stampMacUploadsArgument = "-ShareCalStampMacUploads"
+    /// How long the probe waits for iCloud Calendar, which gets no pushes on a simulator.
+    static let smokeCalendarArrivalTimeout: TimeInterval = 300
     static let smokeCalendarTitle = "OurDays Smoke Calendar"
     static let smokeCalendarEventLocation = "Smoke Location"
     static let smokeCalendarEventNotes = "Smoke Notes"
@@ -274,6 +287,26 @@ enum ShareCalLaunchDiagnosticPolicy {
     static func smokeCalendarSelection(arguments: [String]) -> Bool? {
         if arguments.contains(uncheckSmokeCalendarArgument) { return false }
         return arguments.contains(checkSmokeCalendarArgument) ? true : nil
+    }
+
+    static func shouldCheckOnlySmokeCalendar(arguments: [String]) -> Bool {
+        arguments.contains(checkOnlySmokeCalendarArgument)
+    }
+
+    static func probeSmokeCalendarEventTitle(arguments: [String]) -> String? {
+        value(after: probeSmokeCalendarArgument, arguments: arguments)
+    }
+
+    static func shouldStampMacUploads(arguments: [String]) -> Bool {
+        arguments.contains(stampMacUploadsArgument)
+    }
+
+    /// Live records of the same event under another name: what the partner would see twice.
+    static func liveTwinCount(of key: String, in records: [EventMirror]) -> Int {
+        guard let stableKey = records.first(where: { $0.mirrorKey == key })?.stableKey, !stableKey.isEmpty else {
+            return 0
+        }
+        return records.filter { $0.mirrorKey != key && $0.stableKey == stableKey && $0.deletedAt == nil }.count
     }
 
     static func shouldRemoveSmokeCalendar(arguments: [String]) -> Bool {

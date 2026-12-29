@@ -15,8 +15,8 @@
 # Setting either one up: docs/development.md.
 #
 # A second iPhone is not a Mac: on a Mac the app reads my whole zone every sync, names its
-# own records differently and gives way to the iPhone's (pairing-sync-integrity decision
-# 0017). Only SECOND_DEVICE=mac runs that code.
+# own records differently and gives way to the iPhone's
+# (pairing-sync-integrity decision 0017). Only SECOND_DEVICE=mac runs that code.
 set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/smoke-common.sh"
@@ -199,8 +199,9 @@ wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "owner's
 
 log "Second device: carrying on with what is already in iCloud..."
 JOIN_ARGS=(-ShareCalRecoverExistingICloudData)
-# An iPhone looks for my other device's records only while a Mac of mine uploads (decision
-# 0017). A second simulator stands in for that Mac, so it says there is one.
+# An iPhone looks for my other device's records only while a Mac of mine uploads
+# (pairing-sync-integrity decision 0017). A second simulator stands in for that Mac, so it
+# says there is one.
 [ "$SECOND_DEVICE" = "mac" ] || JOIN_ARGS+=(-ShareCalStampMacUploads)
 SMOKE_FRESH_INSTALL=1 launch_app "$SECOND_DEVICE" "same-start-second" "${JOIN_ARGS[@]}"
 JOINED=$(wait_for_console "$CONSOLE_LOG" "ShareCalDiag recoverExistingICloudData result" $DIAG_TIMEOUT "the second device joins" | tail -1)
@@ -230,7 +231,7 @@ switch_follows "$SECOND_DEVICE" "checked" true >/dev/null
 agree_on "checked" shared "$OWNER_UDID" "$SECOND_DEVICE"
 comments_are_back "checked"
 
-# ---------- 3. Uncheck and check again, from either device (decision 0026) ----------
+# ---------- 3. Uncheck and check again, from either device (pairing-sync-integrity decision 0026) ----------
 uncheck_and_recheck() { # uncheck_and_recheck <step> <device that acts> <device that follows>
   log "$1: $(label "$2") unchecks the calendar..."
   flip "$2" "$1-off" -ShareCalUncheckSmokeCalendar false >/dev/null

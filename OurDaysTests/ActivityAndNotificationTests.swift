@@ -244,6 +244,19 @@ final class LocalNotificationPolicyTests: XCTestCase {
         )
     }
 
+    func testCommentOnAWithdrawnEventDoesNotNotify() {
+        let planned = LocalNotificationPolicy.pending(
+            comments: [comment(event: "M1", author: partner, body: "hi", at: 2_000)],
+            mirrors: [mirror(id: "M1", owner: me, title: "Dinner").withdrawn(at: Date(timeIntervalSince1970: 2_100))],
+            invitations: [],
+            accessRequests: [],
+            currentMemberID: me,
+            since: since
+        )
+
+        XCTAssertTrue(planned.isEmpty)
+    }
+
     func testSkipsOnlyTheCommentsWhosePushWasSeen() {
         let pushed = comment(event: "M1", author: partner, body: "seen", at: 2_000)
         let dropped = comment(event: "M1", author: partner, body: "never arrived", at: 2_100)

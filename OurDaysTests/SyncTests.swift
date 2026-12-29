@@ -988,6 +988,66 @@ final class SettingsStoreRelayTests: XCTestCase {
         XCTAssertNotNil(mac.calendarSelectionUpdatedAt)
     }
 
+    /// One sync's relay, as `SyncCoordinator.relayOwnSettings` does it. Returns the cloud copy.
+    private func relay(_ store: SettingsStore, _ calendars: [CalendarDescriptor], cloud: OwnRelayedSettings?) -> OwnRelayedSettings {
+        let merged = OwnSettingsRelayMergePolicy.merge(
+            local: store.relayedSettingsSnapshot(calendars: calendars, cloudCalendars: cloud?.calendars),
+            cloud: cloud
+        )
+        store.adoptRelayedSettings(merged, calendars: calendars)
+        store.rememberRelayedCalendars(merged, calendars: calendars)
+        return merged
+    }
+
+    /// Edit times are whole seconds; later edits in a test need a later one.
+    private func toggle(_ store: SettingsStore, _ calendarID: String, _ isSelected: Bool, at seconds: TimeInterval) {
+        store.toggleCalendarSelection(calendarID, isSelected: isSelected)
+        store.calendarSelectionUpdatedAt = Date(timeIntervalSince1970: seconds)
+    }
+
+    func testUncheckingTheLastCalendarReachesMyOtherDevice() {
+        for phoneUnchecks in [true, false] {
+            let phone = makeStore()
+            let mac = makeStore()
+            toggle(phone, "phone-work", true, at: 100)
+            var cloud = relay(phone, iPhoneCalendars, cloud: nil)
+            cloud = relay(mac, macCalendars, cloud: cloud)
+            XCTAssertEqual(mac.selectedCalendarIDs, ["mac-work"])
+
+            if phoneUnchecks {
+                toggle(phone, "phone-work", false, at: 200)
+                cloud = relay(phone, iPhoneCalendars, cloud: cloud)
+                cloud = relay(mac, macCalendars, cloud: cloud)
+            } else {
+                // The iPhone made the selection, so it never adopted one.
+                toggle(mac, "mac-work", false, at: 200)
+                cloud = relay(mac, macCalendars, cloud: cloud)
+                cloud = relay(phone, iPhoneCalendars, cloud: cloud)
+            }
+
+            XCTAssertEqual(cloud.calendars?.references, [], "phoneUnchecks=\(phoneUnchecks)")
+            XCTAssertEqual(phone.selectedCalendarIDs, [], "phoneUnchecks=\(phoneUnchecks)")
+            XCTAssertEqual(mac.selectedCalendarIDs, [], "phoneUnchecks=\(phoneUnchecks)")
+            // Nothing left to say: neither device writes the record again.
+            XCTAssertEqual(relay(phone, iPhoneCalendars, cloud: cloud), cloud)
+            XCTAssertEqual(relay(mac, macCalendars, cloud: cloud), cloud)
+        }
+    }
+
+    func testUncheckingHereKeepsWhatOnlyMyOtherDeviceHas() {
+        let phone = makeStore()
+        toggle(phone, "phone-sharecal", true, at: 100)
+        var cloud = relay(phone, iPhoneCalendars, cloud: nil)
+        // Edited before its first relay, and the iPhone's own calendar isn't on the Mac.
+        let mac = makeStore()
+        toggle(mac, "mac-work", false, at: 200)
+        cloud = relay(mac, macCalendars, cloud: cloud)
+
+        XCTAssertEqual(cloud.calendars?.references, [CalendarReference(sourceTitle: "On My iPhone", title: "ShareCal")])
+        _ = relay(phone, iPhoneCalendars, cloud: cloud)
+        XCTAssertEqual(phone.selectedCalendarIDs, ["phone-sharecal"])
+    }
+
     func testNoteForAnotherPartnerIsIgnored() {
         let mac = makeStore()
         mac.partnerShareOwnerID = "_new"

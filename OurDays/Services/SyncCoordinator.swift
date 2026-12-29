@@ -906,7 +906,7 @@ struct SyncCoordinator {
                 // until the cloud delete succeeds, so a failure is retried next sync.
                 let expiredTombstones = EventTombstonePurgePolicy.expiredTombstones(
                     localOwnMirrors: try localMirrors(ownerMemberID: settings.currentMemberID, modelContext: modelContext),
-                    cloudOwnMirrors: cloudOwnMirrors,
+                    cloudOwnMirrors: ownMirrorsAfterWrites,
                     liveKeys: currentMirrorKeys,
                     confirmedKeys: confirmedKeys,
                     ownCalendarIDs: ownCalendarIDs,
@@ -1027,13 +1027,14 @@ struct SyncCoordinator {
         do {
             let cloud = try await cloudKit.fetchOwnSettings()
             let merged = OwnSettingsRelayMergePolicy.merge(
-                local: settings.relayedSettingsSnapshot(calendars: calendars),
+                local: settings.relayedSettingsSnapshot(calendars: calendars, cloudCalendars: cloud?.calendars),
                 cloud: cloud
             )
             settings.adoptRelayedSettings(merged, calendars: calendars)
             if OwnSettingsRelayMergePolicy.needsUpload(merged: merged, cloud: cloud) {
                 try await cloudKit.saveOwnSettings(merged)
             }
+            settings.rememberRelayedCalendars(merged, calendars: calendars)
             return (merged, calendars)
         } catch {
             syncInfo("relayOwnSettings failed error=\(describeCloudKitFailure(error))")

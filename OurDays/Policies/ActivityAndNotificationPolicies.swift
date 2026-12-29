@@ -210,7 +210,9 @@ enum LocalNotificationPolicy {
             && comment.authorMemberID != currentMemberID
             && comment.createdAt > since {
             guard let mirror = mirrorsByID[comment.eventMirrorID],
-                  mirror.ownerMemberID == currentMemberID else { continue }
+                  mirror.ownerMemberID == currentMemberID,
+                  // Its thread isn't in 动态 either while the calendar is unchecked.
+                  !mirror.isWithdrawn else { continue }
             result.append(
                 PlannedLocalNotification(
                     id: "comment-\(comment.id)",

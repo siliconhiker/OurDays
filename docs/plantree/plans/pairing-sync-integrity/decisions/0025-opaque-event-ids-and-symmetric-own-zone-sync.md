@@ -27,6 +27,9 @@
    - 所有设备（iPhone / iPad / Mac）在 key 决议前统一通过 `ZoneChangeFeed` 增量读取自己的 `CoupleSpace` zone（无全量下载开销），移除 `isRunningOnMac` 上传分叉与 `fetchOwnEventMirrors(stableKeys:)` 单独查询；不再新造 `mac:` 前缀，所有设备均可显示他机独有日历（按全量本机日历标题过滤，避免取消勾选的日历从云端漏出）。
    - 仍保留 `OwnEventUploadPolicy.macActivityStamp`，确保尚未升级的 v2.1–v2.2 iPhone 仍能触发按 `stableKey` 查询并认领新 Mac 写出的 `e1:` 记录。
    - 冲突优先级改为全局设备无关的四档全序：`0: 旧无前缀记录` → `1: e1:` → `2: l1:/h1:` → `3: 旧 mac:`，同档按字典序取小。既保证未升级旧 iPhone 的无前缀记录永不被顶掉，也防止两台已升级对称设备同时让开彼此的旧记录造成双删。
+   - **名册与复活适配跨日历 `e1:`**：`keptKeysForRescheduledEvents` 优先检查当前 occurrence 的名册绑定（避免云端其他日历的存活 `e1:` 盖掉本机已认领的 `l1:` 影子导致修改被拦或评论串错位），并对同 `(calID, eventID, epoch)` 已确认墓碑与同 `stableKey` 本机已确认墓碑支持原地复活，保证隐藏切回或撤销删除不断开历史评论。
+   - **取消全局 `mayStartNewRecords` 闸门，改为 `stableKey == nil` 单次原地认领**：不再因为云端残留废弃旧设备的 `stableKey == nil` 记录而永久卡死主力机；对云端存活的 `stableKey == nil` 记录，在 1 对 1 唯一匹配 `(sourceCalendarTitle, startDate, endDate, isAllDay, 脱敏标题)` 时原地认领并补写 `stableKey`，补写完成后即转入常规 `stableKey` / 影子链路。
+   - **区分 `yieldedKeys` 与 `relinquishedKeys`**：已确认事件改投另一记录时，仅当原记录确系本机冗余副本且日历标题仍匹配时才上传清空 `stableKey` 的墓碑（`yieldedKeys`）；若原记录（如共用 `e1:`）已由他机/他日历写入，则只删除本机 shadow（`relinquishedKeys`）绝不墓碑化他机副本。本机落盘仍保留本机生成的镜像，确保未上传的已接管记录在后续多次同步中持续受保护，不被尚滞后的本机日历回写覆盖；同时若本机存活日程发现云端记录被误打为空 `stableKey` 墓碑，则自动重传自愈。
    - 未配对前（`local-user`）产生的本地镜像和未上传 shadow，在首次取得真实 CloudKit `currentMemberID` 后由 `UnsyncedLocalMigrationPolicy` 清理并迁移本地评论挂点，防止两位新配对伴侣把相同的 `local-user` 盐值哈希带入云端。
 4. **有界墓碑按住与对称 30 天清理**：
    - 他机墓碑的「按住」窗口限定为 72 小时（`OwnRecordAdoptionPolicy.tombstoneHoldDuration`），既挡住常规日历同步延迟，又不再让恢复/重加的日程被锁死 30 天。
@@ -42,6 +45,7 @@
 - **仅做局部打补丁（继续沿用 `cal:ev:epoch` + `mac:`，只对超长名截断）**：无法根治 `busyOnly` 下的明文 `fingerprint` 隐私泄露、Mac 未同步评论断链，也留着双端不对称代码和 `CKQuery` 维护负担。
 - **一步到位迁移所有存量云端记录为新 UUID / 重写评论外键**：需要两阶段迁移、新增 CloudKit 索引或破坏旧版本客户端对评论和记录名的识别，风险远大于收益；存量记录保持原名、新记录使用不透明短代理 ID 已可实现零破坏平滑过渡。
 - **按设备各自降权本机旧无前缀记录（沿用 0017 的 per-device `demoted`）**：在全设备对称读全量后会导致两台持有不同旧无前缀记录的设备互相认为对方优先、同一轮同步里双双删除各自记录，改为全局四档全序可严格收敛且零双删。
+- **保留 0017 的全局 `mayStartNewRecords` 闸门（或仅加 `modificationDate` 活跃窗口）**：在全设备对称模型下，云端只要残留 1 条废弃旧设备的 `stableKey == nil` 记录就会永久静默卡死主力机；即便加 14 天窗口，刚换新机的用户仍会被静默卡死数天。而删掉旧记录重传则会断开所有历史评论且可能误删他机独有日历。改为取消全局 hold + 1 对 1 唯一内容兜底原地认领并补写 `stableKey`，既不卡死新日程又保住存量评论。
 
 ## 影响
 

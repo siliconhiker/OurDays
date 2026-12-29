@@ -1871,4 +1871,31 @@ final class OpaqueEventMirrorKeyPolicyTests: XCTestCase {
         )
         XCTAssertEqual(kept[EventMirrorKeyPolicy.makeMirrorKey(for: moved)], legacyMacKey)
     }
+
+    func testExactOccurrenceLocalOnlyLegacyTombstoneRevivesOnUnhideOrUndoDelete() {
+        let localOnly = makeEvent(id: "local-1", calendar: "on-my-iphone", external: nil, start: 1_800)
+        let legacyKey = EventMirrorKeyPolicy.makeMirrorKey(for: localOnly)
+        let tombstoneShadow = LocalEventShadow(
+            id: legacyKey,
+            localEventIdentifier: localOnly.eventIdentifier,
+            calendarIdentifier: localOnly.calendarIdentifier,
+            occurrenceStartDate: localOnly.occurrenceStartDate,
+            fingerprint: EventMirrorKeyPolicy.fingerprint(for: localOnly),
+            cloudKitRecordName: legacyKey,
+            lastUploadedAt: Date(timeIntervalSince1970: 2_000),
+            isTombstone: true
+        )
+        let defaults = EventMirrorKeyPolicy.defaultRecordNames(
+            for: [localOnly],
+            ownerMemberID: "_me",
+            existingShadows: [tombstoneShadow]
+        )
+        let kept = EventMirrorKeyPolicy.keptKeysForRescheduledEvents(
+            [localOnly],
+            existingShadows: [tombstoneShadow],
+            existingMirrors: [],
+            defaultRecordNames: defaults
+        )
+        XCTAssertEqual(kept[legacyKey], legacyKey)
+    }
 }

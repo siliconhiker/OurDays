@@ -377,16 +377,14 @@ struct SyncCoordinator {
                 confirmedTombstoneKeys: confirmedTombstoneKeys,
                 cloudOwnMirrors: cloudOwnMirrors ?? [],
                 cloudCoversWholeZone: cloudOwnMirrors != nil,
-                mayStartNewRecords: OwnEventUploadPolicy.mayStartNewRecords(
-                    cloudOwnMirrors: cloudOwnMirrors,
-                    ownCalendarIDs: ownCalendarIDs
-                ),
                 ownCalendarIDs: ownCalendarIDs,
                 now: syncedAt
             )
             let keptKeys = adoption.keptKeys
-            if !adoption.adoptedKeys.isEmpty || !adoption.heldKeys.isEmpty {
-                syncInfo("foregroundSync own records adopted=\(adoption.adoptedKeys.count) held=\(adoption.heldKeys.count)")
+            if !adoption.adoptedKeys.isEmpty || !adoption.heldKeys.isEmpty || !adoption.relinquishedKeys.isEmpty {
+                syncInfo(
+                    "foregroundSync own records adopted=\(adoption.adoptedKeys.count) held=\(adoption.heldKeys.count) relinquished=\(adoption.relinquishedKeys.count)"
+                )
             }
             let mirrors = eventMirrorService.makeMirrors(
                 from: sourceEvents,
@@ -410,8 +408,11 @@ struct SyncCoordinator {
                 keptKeys: keptKeys,
                 defaultRecordNames: defaultRecordNames
             ).filter { !adoption.heldKeys.contains($0.id) }
-            // A held event is still there: nothing of it counts as deleted.
-            let currentMirrorKeys = Set(mirrors.map(\.mirrorKey)).union(adoption.heldKeys)
+            // Held events are still here; relinquished records belong to another device or
+            // calendar copy and must not be tombstoned in CloudKit.
+            let currentMirrorKeys = Set(mirrors.map(\.mirrorKey))
+                .union(adoption.heldKeys)
+                .union(adoption.relinquishedKeys)
             let deletedShadows = eventMirrorService.deletedShadows(
                 existingEventKeys: currentMirrorKeys,
                 shadows: retainedShadows,
@@ -445,7 +446,8 @@ struct SyncCoordinator {
                     mirrorsForSync,
                     activeShadows: activeShadows,
                     existingShadows: existingShadows,
-                    existingLocalMirrors: existingLocalMirrors
+                    existingLocalMirrors: existingLocalMirrors,
+                    cloudOwnMirrors: cloudOwnMirrors
                 ),
                 among: mirrorsForSync
             )
@@ -455,6 +457,9 @@ struct SyncCoordinator {
 
             try upsert(mirrors: mirrorsForSync, modelContext: modelContext)
             try upsert(shadows: activeShadows + deletedShadows, modelContext: modelContext)
+            if !adoption.relinquishedKeys.isEmpty {
+                try purgeShadows(mirrorKeys: adoption.relinquishedKeys, modelContext: modelContext)
+            }
             timing.mark("localMirrorsUpserted mirrors=\(mirrorsForSync.count) shadows=\(activeShadows.count + deletedShadows.count)")
             let localInvitations = try modelContext.fetch(FetchDescriptor<EventInvitation>())
             let invitationCheck = InvitationLocalEventSyncPolicy.reconcileAcceptedInvitations(
@@ -711,11 +716,11 @@ struct SyncCoordinator {
                 async let invitationsTask = cloudKit.fetchEventInvitations(sharedZoneIDs: activeSharedZoneIDs)
                 async let memberProfilesTask = cloudKit.fetchMemberProfiles(sharedZoneIDs: activeSharedZoneIDs)
                 if let cloudOwnMirrors {
-                    // For a newly adopted cross-device record that wasn't uploaded, keep
-                    // the cloud copy in SwiftData so later local edits diff against truth.
-                    let generatedForPersistence = mirrorsForSync.filter {
-                        !adoption.adoptedKeys.contains($0.mirrorKey) || uploadedMirrorKeys.contains($0.mirrorKey)
-                    } + reconciledTombstones
+                    // Persist this device's generated mirrors (not the cloud copy for
+                    // un-uploaded adopted records) so subsequent syncs do not mistake a
+                    // still-lagging local calendar for a new local edit and overwrite
+                    // the cloud copy with stale content.
+                    let generatedForPersistence = mirrorsForSync + reconciledTombstones
                     let remainingCloud = cloudOwnMirrors.filter { !hardDeletedMirrorKeys.contains($0.mirrorKey) }
                     let persisted = OwnMirrorReconciliationPolicy.persistedOwnMirrors(
                         generated: generatedForPersistence,

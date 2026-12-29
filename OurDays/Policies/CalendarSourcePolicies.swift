@@ -457,22 +457,69 @@ enum EventMirrorKeyPolicy {
 
         // Entries a moved event may take: not the default key of any current event.
         var freeEntries = entries.filter { !derivedKeySet.contains($0.key) }
+        let allEntriesByOccurrence = Dictionary(grouping: entries, by: \.occurrence)
+        let ownedLiveKeysBySeries = Dictionary(grouping: entries, by: \.occurrence.series)
+            .mapValues { Set($0.map(\.key)) }
+        // Confirmed tombstone shadows for an exact (calendar, event, occurrenceEpoch): used
+        // only in Step 1 so unhiding or undoing a deletion revives the original record name
+        // (including legacy `cal:ev:epoch` / `mac:` names) without breaking comments.
+        let confirmedTombstonesByOccurrence = Dictionary(
+            grouping: existingShadows.filter {
+                $0.isTombstone
+                    && $0.lastUploadedAt != nil
+                    && !$0.localEventIdentifier.isEmpty
+                    && isValidCloudKitRecordName($0.id)
+                    && !liveKeys.contains($0.id)
+                    && !derivedKeySet.contains($0.id)
+            },
+            by: {
+                OccurrenceID(
+                    series: SeriesID(
+                        calendarIdentifier: $0.calendarIdentifier,
+                        eventIdentifier: $0.localEventIdentifier
+                    ),
+                    epoch: epoch($0.occurrenceStartDate)
+                )
+            }
+        )
         var kept: [String: String] = [:]
         var pending: [Int] = []
 
-        // 1. Name book.
-        let entriesByOccurrence = Dictionary(grouping: freeEntries, by: \.occurrence)
+        // 1. Name book: check exact occurrence bindings BEFORE skipping on `liveKeys`,
+        // because an `e1:` default name may be live for a different calendar's copy while
+        // this occurrence's shadow already holds an adopted `l1:` or legacy record name.
         var claimedKeys = Set<String>()
         for index in events.indices {
             let event = events[index]
-            guard !event.eventIdentifier.isEmpty, !liveKeys.contains(derivedKeys[index]) else { continue }
-            if let matches = entriesByOccurrence[OccurrenceID(event: event)] {
-                if matches.count == 1 {
-                    kept[localKeys[index]] = matches[0].key
-                    claimedKeys.insert(matches[0].key)
+            guard !event.eventIdentifier.isEmpty else { continue }
+            let occurrence = OccurrenceID(event: event)
+            if let matches = allEntriesByOccurrence[occurrence] {
+                if matches.contains(where: { $0.key == derivedKeys[index] }) {
+                    continue
+                }
+                let freeMatches = matches.filter { !derivedKeySet.contains($0.key) && !claimedKeys.contains($0.key) }
+                if freeMatches.count == 1 {
+                    kept[localKeys[index]] = freeMatches[0].key
+                    claimedKeys.insert(freeMatches[0].key)
                 }
                 continue
             }
+            if let tombstones = confirmedTombstonesByOccurrence[occurrence] {
+                let uniqueIDs = Set(tombstones.map(\.id)).subtracting(claimedKeys)
+                if uniqueIDs.count == 1, let revived = uniqueIDs.first {
+                    kept[localKeys[index]] = revived
+                    claimedKeys.insert(revived)
+                    continue
+                }
+            }
+            let derived = derivedKeys[index]
+            let derivedIsLiveForThisEvent: Bool
+            if isOpaqueRecordName(derived) {
+                derivedIsLiveForThisEvent = ownedLiveKeysBySeries[occurrence.series]?.contains(derived) == true
+            } else {
+                derivedIsLiveForThisEvent = liveKeys.contains(derived)
+            }
+            guard !derivedIsLiveForThisEvent else { continue }
             pending.append(index)
         }
         // What is left disappeared: no current event stands where the entry was recorded.

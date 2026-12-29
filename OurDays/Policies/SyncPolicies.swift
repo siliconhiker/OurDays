@@ -172,14 +172,25 @@ enum CloudKitMirrorSyncPolicy {
         _ mirrors: [EventMirror],
         activeShadows: [LocalEventShadow],
         existingShadows: [LocalEventShadow],
-        existingLocalMirrors: [EventMirror]
+        existingLocalMirrors: [EventMirror],
+        cloudOwnMirrors: [EventMirror]? = nil
     ) -> [EventMirror] {
         let activeShadowByID = Dictionary(activeShadows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let existingShadowByID = Dictionary(existingShadows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let existingMirrorByKey = Dictionary(existingLocalMirrors.map { ($0.mirrorKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let cloudByKey = cloudOwnMirrors.map { copies in
+            Dictionary(copies.map { ($0.mirrorKey, $0) }, uniquingKeysWith: { first, _ in first })
+        }
 
         return mirrors.filter { mirror in
             if mirror.deletedAt != nil { return true }
+            // Self-heal if another device mistakenly tombstoned this live record as a
+            // yielded duplicate (empty stableKey) while this device still holds the event.
+            if let cloudMirror = cloudByKey?[mirror.mirrorKey],
+               cloudMirror.deletedAt != nil,
+               (cloudMirror.stableKey ?? "").isEmpty {
+                return true
+            }
             guard let existingMirror = existingMirrorByKey[mirror.mirrorKey] else { return true }
             guard hasSameCloudKitPayload(mirror, as: existingMirror) else { return true }
             guard existingMirror.cloudKitRecordName != nil else { return true }
@@ -240,22 +251,6 @@ enum OwnEventUploadPolicy {
     /// my other devices).
     static let macActivityRestampInterval: TimeInterval = 24 * 3_600
 
-    /// Any device starts new records unless my zone still has live pre-0016 records
-    /// without a `stableKey` written from another device's calendars (that device hasn't
-    /// upgraded yet and would otherwise see duplicates). A device upgrading from pre-0016
-    /// still owns its own calendars and can backfill `stableKey` on them.
-    static func mayStartNewRecords(
-        cloudOwnMirrors: [EventMirror]?,
-        ownCalendarIDs: Set<String> = []
-    ) -> Bool {
-        guard let cloudOwnMirrors else { return true }
-        return !cloudOwnMirrors.contains { mirror in
-            mirror.deletedAt == nil
-                && mirror.stableKey == nil
-                && !ownCalendarIDs.contains(mirror.sourceCalendarID)
-        }
-    }
-
     /// The Mac's relayed upload time after this sync: unchanged while still fresh.
     static func macActivityStamp(previous: Date?, now: Date) -> Date {
         if let previous, now.timeIntervalSince(previous) < macActivityRestampInterval, previous <= now {
@@ -301,10 +296,15 @@ enum OwnRecordAdoptionPolicy {
         /// Record names taken from another device's live record on first sight: the cloud
         /// copy stands until this device actually changes the event.
         var adoptedKeys: Set<String>
-        /// Record names this device's events moved away from. Deleting them removes a
-        /// duplicate, not an event, so their tombstones must not carry the stable key:
-        /// it would hold the event back elsewhere as "deleted on another device".
+        /// Record names this device's events moved away from that are safe to tombstone as
+        /// duplicates (not deleted events), so their tombstones must not carry the stable
+        /// key: it would hold the event back elsewhere as "deleted on another device".
         var yieldedKeys: Set<String> = []
+        /// Record names this device's events moved away from that appear to belong to
+        /// another device or another calendar copy (e.g. a shared `e1:` overwritten by a
+        /// different calendar). Their local shadows are dropped WITHOUT uploading a
+        /// CloudKit tombstone so the other copy stays alive.
+        var relinquishedKeys: Set<String> = []
     }
 
     static func resolve(
@@ -317,7 +317,6 @@ enum OwnRecordAdoptionPolicy {
         confirmedTombstoneKeys: Set<String> = [],
         cloudOwnMirrors: [EventMirror],
         cloudCoversWholeZone: Bool,
-        mayStartNewRecords: Bool,
         ownCalendarIDs: Set<String> = [],
         now: Date = .now
     ) -> Result {
@@ -361,26 +360,71 @@ enum OwnRecordAdoptionPolicy {
         )
         let cloudKeys = Set(cloudByKey.keys)
 
+        // Calendars belonging to this device (including those seen in `events`).
+        let localCalendarIDs = ownCalendarIDs.union(events.map(\.calendarIdentifier))
         // Records originated on this device's own legacy calendar prefix (never trusting
         // the mutable `sourceCalendarID` field, which another device may overwrite).
         let legacyOwnOriginKeys = Set(
             cloudOwnMirrors.map(\.mirrorKey).filter { key in
-                ownCalendarIDs.contains { key.hasPrefix("\($0):") }
+                localCalendarIDs.contains { key.hasPrefix("\($0):") }
             }
         )
-        // Records originated by this device itself (its legacy calendar prefixes, legacy
-        // `mac:` keys, or its own default opaque names): these compete freely by global
-        // `precedes` so duplicates yield deterministically (e.g., `e1:` yields to legacy
-        // unprefixed, and losing `l1:` yields to smaller `l1:`) without protecting them
+        let macOwnOriginKeys = Set(
+            cloudOwnMirrors.filter { mirror in
+                let key = mirror.mirrorKey
+                guard key.hasPrefix(macRecordPrefix) else { return false }
+                return localCalendarIDs.contains { key.hasPrefix("\(macRecordPrefix)\($0):") }
+                    || localCalendarIDs.contains(mirror.sourceCalendarID)
+            }.map(\.mirrorKey)
+        )
+        // Records originated by this device itself (its legacy calendar prefixes, its own
+        // legacy `mac:` keys, or its own default opaque names): these compete freely by
+        // global `precedes` so duplicates yield deterministically without protecting them
         // as adopted foreign records.
         let ownOriginKeys = legacyOwnOriginKeys
-            .union(cloudKeys.filter { $0.hasPrefix(macRecordPrefix) })
+            .union(macOwnOriginKeys)
             .union(defaultNames)
 
         let isConfirmed = currentKeys.map { key in
             confirmedKeys.contains(key) && (!cloudCoversWholeZone || cloudKeys.contains(key))
         }
         let allConfirmedNames = Set(events.indices.filter { isConfirmed[$0] }.map { currentKeys[$0] })
+
+        // One-shot fallback for live pre-0016 cloud records whose `stableKey` is `nil`:
+        // adopt strictly 1-to-1 unique matches by calendar title, times and visibility-
+        // redacted title so we preserve existing comments and backfill `stableKey` in
+        // place without ever blocking new events globally.
+        let unkeyedLiveCloud = cloudOwnMirrors.filter {
+            $0.deletedAt == nil && $0.stableKey == nil && !allConfirmedNames.contains($0.mirrorKey)
+        }
+        func matchesUnkeyedLegacy(_ record: EventMirror, _ event: CalendarSourceEvent) -> Bool {
+            guard record.sourceCalendarTitle == event.calendarTitle,
+                  hasSameTimes(record, event) else { return false }
+            let redactedTitle = EventVisibilityRedactionPolicy.visibleFields(
+                title: event.title,
+                location: event.location,
+                notes: event.notes,
+                urlString: event.url?.absoluteString,
+                visibility: record.visibility
+            ).title
+            return record.title == redactedTitle
+        }
+        var uniqueUnkeyedMatchByIndex: [Int: EventMirror] = [:]
+        if !unkeyedLiveCloud.isEmpty {
+            var candidatesByIndex: [Int: [EventMirror]] = [:]
+            var matchingIndexesByRecordKey: [String: [Int]] = [:]
+            for index in events.indices {
+                let matches = unkeyedLiveCloud.filter { matchesUnkeyedLegacy($0, events[index]) }
+                guard matches.count == 1, let only = matches.first else { continue }
+                candidatesByIndex[index] = matches
+                matchingIndexesByRecordKey[only.mirrorKey, default: []].append(index)
+            }
+            for (index, matches) in candidatesByIndex {
+                guard let only = matches.first,
+                      matchingIndexesByRecordKey[only.mirrorKey]?.count == 1 else { continue }
+                uniqueUnkeyedMatchByIndex[index] = only
+            }
+        }
 
         func cloudRecords(forStableKey stableKey: String, indexes: [Int]) -> [EventMirror] {
             var seen = Set<String>()
@@ -440,7 +484,7 @@ enum OwnRecordAdoptionPolicy {
             for (index, share) in zip(open, shares) {
                 sharedOutRecords[index] = share
             }
-            let isHeldWithoutARecord = wasDeletedElsewhere(stableKey, records: matching) || !mayStartNewRecords
+            let isHeldWithoutARecord = wasDeletedElsewhere(stableKey, records: matching)
             if indexes.count > 1, indexes.contains(where: { index in
                 guard !isConfirmed[index] else { return true }
                 guard let share = sharedOutRecords[index] else { return !isHeldWithoutARecord }
@@ -464,6 +508,10 @@ enum OwnRecordAdoptionPolicy {
             if isConfirmed[index] {
                 if cloudCoversWholeZone, let winner, winner != current {
                     proposals.append(.adopt(winner, fromCloud: false))
+                } else if cloudCoversWholeZone,
+                          let legacyMatch = uniqueUnkeyedMatchByIndex[index],
+                          precedes(legacyMatch.mirrorKey, current) {
+                    proposals.append(.adopt(legacyMatch.mirrorKey, fromCloud: false))
                 } else {
                     proposals.append(.keep(fromCloud: false))
                 }
@@ -471,28 +519,71 @@ enum OwnRecordAdoptionPolicy {
             }
             if let winner {
                 let cloudRecord = cloudByKey[winner]
-                let isOtherDevicesRecord = cloudRecord.map { !ownCalendarIDs.contains($0.sourceCalendarID) } ?? true
+                let isOtherDevicesRecord = cloudRecord.map { !localCalendarIDs.contains($0.sourceCalendarID) } ?? true
                 let isItsCopy = isOtherDevicesRecord && !writtenGroups.contains(stableKey)
                 if winner == current {
                     proposals.append(.keep(fromCloud: isItsCopy))
                 } else {
                     proposals.append(.adopt(winner, fromCloud: isItsCopy))
                 }
-            } else if confirmedTombstoneKeys.contains(current), records.contains(where: { $0.mirrorKey == current }) {
-                // This device deleted it itself and the event is back: revive its record.
-                proposals.append(.keep(fromCloud: false))
-            } else if wasDeletedElsewhere(stableKey, records: records) || !mayStartNewRecords {
+            } else if let legacyMatch = uniqueUnkeyedMatchByIndex[index] {
+                // Adopt legacy pre-0016 record in place and upload once to backfill stableKey.
+                proposals.append(.adopt(legacyMatch.mirrorKey, fromCloud: false))
+            } else if let ownTombstone = preferred(
+                records
+                    .filter { $0.deletedAt != nil && confirmedTombstoneKeys.contains($0.mirrorKey) }
+                    .map(\.mirrorKey)
+            ) {
+                // This device deleted it itself (possibly under a legacy name before 0025)
+                // and the event is back: revive its exact record so comments stay attached.
+                if ownTombstone == current {
+                    proposals.append(.keep(fromCloud: false))
+                } else {
+                    proposals.append(.adopt(ownTombstone, fromCloud: false))
+                }
+            } else if wasDeletedElsewhere(stableKey, records: records) {
                 proposals.append(.hold)
             } else {
                 proposals.append(.keep(fromCloud: false))
             }
         }
 
+        // If an unconfirmed event received no cloud record (`.keep`) and its default name
+        // (e.g. `e1:X`) is being adopted by a sibling event in another calendar, give this
+        // unconfirmed event a fresh local opaque name so it doesn't collide with or hijack
+        // the sibling's adoption.
+        var resolvedCurrentKeys = currentKeys
+        let adoptedTargets = Set(proposals.compactMap { proposal -> String? in
+            if case .adopt(let key, _) = proposal { return key }
+            return nil
+        })
+        var reservedNames = Set(resolvedCurrentKeys).union(adoptedTargets)
+        for index in proposals.indices {
+            guard case .keep(fromCloud: false) = proposals[index],
+                  !isConfirmed[index],
+                  adoptedTargets.contains(resolvedCurrentKeys[index]) else { continue }
+            var disambiguator = 0
+            var fresh = EventMirrorKeyPolicy.localOpaqueRecordName(
+                for: events[index],
+                ownerMemberID: ownerMemberID,
+                disambiguator: disambiguator
+            )
+            while !reservedNames.insert(fresh).inserted {
+                disambiguator += 1
+                fresh = EventMirrorKeyPolicy.localOpaqueRecordName(
+                    for: events[index],
+                    ownerMemberID: ownerMemberID,
+                    disambiguator: disambiguator
+                )
+            }
+            resolvedCurrentKeys[index] = fresh
+        }
+
         // A record name stands for one event: an adoption that would share one is dropped.
         var claims: [String: Int] = [:]
         for (index, proposal) in proposals.enumerated() {
             switch proposal {
-            case .keep: claims[currentKeys[index], default: 0] += 1
+            case .keep: claims[resolvedCurrentKeys[index], default: 0] += 1
             case .adopt(let key, _): claims[key, default: 0] += 1
             case .hold: break
             }
@@ -501,7 +592,7 @@ enum OwnRecordAdoptionPolicy {
         for (index, proposal) in proposals.enumerated() {
             let local = localKeys[index]
             let defaultName = defaultNames[index]
-            let current = currentKeys[index]
+            let current = resolvedCurrentKeys[index]
             switch proposal {
             case .keep(let fromCloud):
                 if current != defaultName {
@@ -511,12 +602,7 @@ enum OwnRecordAdoptionPolicy {
             case .hold:
                 result.heldKeys.insert(current)
             case .adopt(let key, let fromCloud):
-                guard claims[key] == 1 else {
-                    if !confirmedKeys.contains(current) && !mayStartNewRecords {
-                        result.heldKeys.insert(current)
-                    }
-                    continue
-                }
+                guard claims[key] == 1 else { continue }
                 if key == defaultName {
                     result.keptKeys.removeValue(forKey: local)
                 } else {
@@ -526,7 +612,31 @@ enum OwnRecordAdoptionPolicy {
             }
         }
         let namesInUse = Set(localKeys.indices.map { result.keptKeys[localKeys[$0]] ?? defaultNames[$0] })
-        result.yieldedKeys = allConfirmedNames.subtracting(namesInUse)
+        let movedAwayKeys = allConfirmedNames.subtracting(namesInUse)
+        let confirmedEventIndexByKey: [String: Int] = Dictionary(
+            events.indices.filter { isConfirmed[$0] }.map { (currentKeys[$0], $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        for oldKey in movedAwayKeys {
+            let previousIndex = confirmedEventIndexByKey[oldKey]
+            let cloudRecord = cloudByKey[oldKey]
+            let titleMatches: Bool = {
+                guard let cloudRecord, let previousIndex else { return true }
+                return cloudRecord.sourceCalendarTitle == events[previousIndex].calendarTitle
+            }()
+            let ownLocalOpaqueKey = previousIndex.map {
+                EventMirrorKeyPolicy.localOpaqueRecordName(for: events[$0], ownerMemberID: ownerMemberID)
+            }
+            let isOwnSpecificDuplicate = legacyOwnOriginKeys.contains(oldKey)
+                || macOwnOriginKeys.contains(oldKey)
+                || oldKey == ownLocalOpaqueKey
+            let writtenByThisDevice = cloudRecord.map { localCalendarIDs.contains($0.sourceCalendarID) } ?? true
+            if titleMatches && (isOwnSpecificDuplicate || writtenByThisDevice) {
+                result.yieldedKeys.insert(oldKey)
+            } else {
+                result.relinquishedKeys.insert(oldKey)
+            }
+        }
         return result
     }
 
@@ -615,6 +725,12 @@ enum OwnRecordAdoptionPolicy {
         let foreignRecordsInUse = Set(events.map(\.currentKey).filter { !ownOriginKeys.contains($0) })
         var free = live
             .sorted { lhs, rhs in
+                // A legacy `mac:` record never uses foreign protection to outrank a
+                // non-`mac:` record; within `mac:` (or among non-`mac:` records), adopted
+                // foreign records stay protected so fewer-copy devices don't rotate them.
+                let lhsIsMac = lhs.mirrorKey.hasPrefix(macRecordPrefix)
+                let rhsIsMac = rhs.mirrorKey.hasPrefix(macRecordPrefix)
+                if lhsIsMac != rhsIsMac { return !lhsIsMac }
                 let lhsProtected = foreignRecordsInUse.contains(lhs.mirrorKey)
                 guard lhsProtected == foreignRecordsInUse.contains(rhs.mirrorKey) else { return lhsProtected }
                 return precedes(lhs.mirrorKey, rhs.mirrorKey)

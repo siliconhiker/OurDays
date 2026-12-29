@@ -71,7 +71,7 @@ struct ActivityFeedItem: Identifiable, Equatable {
 /// Pure aggregation for the activity feed. Groups non-deleted comments by event
 /// (newest-comment-first), and counts unread as partner-authored comments newer
 /// than the local `lastSeenActivityAt`. Deliberately does NOT use `EventComment.isRead`
-/// (that field is synced/shared with the partner) — see plan-tree decision 0002.
+/// (that field is synced/shared with the partner) — see activity-feed decision 0002.
 enum ActivityFeedPolicy {
     static func items(
         comments: [EventComment],
@@ -132,7 +132,7 @@ enum ActivityFeedPolicy {
         currentMemberID: String,
         lastSeenActivityAt: Date?
     ) -> Int {
-        let displayableAnchors = Set(mirrors.map(\.id)).union(invitations.map(\.id))
+        let displayableAnchors = Set(mirrors.filter { !$0.isWithdrawn }.map(\.id)).union(invitations.map(\.id))
         return comments.filter {
             displayableAnchors.contains($0.eventMirrorID)
                 && isUnread($0, currentMemberID: currentMemberID, lastSeenActivityAt: lastSeenActivityAt)
@@ -144,7 +144,8 @@ enum ActivityFeedPolicy {
         mirrorsByID: [String: EventMirror],
         invitationsByID: [String: EventInvitation]
     ) -> String? {
-        if let mirror = mirrorsByID[anchor] { return mirror.title }
+        // Its calendar is no longer shared: the thread comes back with the event.
+        if let mirror = mirrorsByID[anchor] { return mirror.isWithdrawn ? nil : mirror.title }
         if let invitation = invitationsByID[anchor] { return invitation.title }
         return nil
     }
@@ -179,7 +180,7 @@ struct PlannedLocalNotification: Equatable, Identifiable {
 }
 
 /// Pure decision for which local notifications to post for the four user-selected
-/// triggers (plan-tree notifications/decision 0001): partner comments on MY events,
+/// triggers (notifications decision 0001): partner comments on MY events,
 /// new invitations to me, responses to my invitations, and history access requests/replies.
 /// `since` is the local high-water mark of the last notification check; a nil `since`
 /// means "no baseline yet" and produces nothing (so first launch doesn't flood).
@@ -202,14 +203,16 @@ enum LocalNotificationPolicy {
 
         // 1. Partner commented on one of MY events. Skipped only for a comment whose
         // visible push is known to have reached this device (CommentAlertPushPolicy,
-        // decision 0004); a push that never arrived still gets its local notification.
+        // notifications decision 0004); a push that never arrived still gets its local notification.
         for comment in comments
         where !pushedRecordNames.contains(comment.cloudKitRecordName ?? comment.id)
             && comment.deletedAt == nil
             && comment.authorMemberID != currentMemberID
             && comment.createdAt > since {
             guard let mirror = mirrorsByID[comment.eventMirrorID],
-                  mirror.ownerMemberID == currentMemberID else { continue }
+                  mirror.ownerMemberID == currentMemberID,
+                  // Its thread isn't in 动态 either while the calendar is unchecked.
+                  !mirror.isWithdrawn else { continue }
             result.append(
                 PlannedLocalNotification(
                     id: "comment-\(comment.id)",
@@ -243,7 +246,7 @@ enum LocalNotificationPolicy {
             switch invite.status {
             case .accepted where PartnerNudgePolicy.isNudged(.invitationAccepted, invite, in: pushedRecordNames),
                  .declined where PartnerNudgePolicy.isNudged(.invitationDeclined, invite, in: pushedRecordNames):
-                // The nudge push for this answer reached this device (decision 0005).
+                // The nudge push for this answer reached this device (notifications decision 0005).
                 break
             case .accepted:
                 result.append(
@@ -357,13 +360,16 @@ enum PartnerNudgeKind: String, CaseIterable {
     case invitationReceived = "invitation"
     case invitationAccepted = "invitation-accepted"
     case invitationDeclined = "invitation-declined"
+    case timeZoneSync = "time-zone-sync"
 }
 
 struct PartnerNudge: Equatable {
     let kind: PartnerNudgeKind
-    /// Record name of what the nudge is about (the invitation).
+    /// Record name of what the nudge is about (the invitation), or the day of a time zone
+    /// reminder.
     let subjectID: String
-    /// Shown as the push body (the invitation title).
+    /// Shown as the push body (the invitation title), unless the receiver's subscription
+    /// for the kind has a fixed one.
     let text: String
 }
 
@@ -413,6 +419,23 @@ enum PartnerNudgePolicy {
             }
         }
         return PartnerNudge(kind: kind, subjectID: subjectID(for: invitation), text: invitation.title)
+    }
+
+    /// Asks the partner to open the app so their zone is reported again (calendar-ux-fixes
+    /// decision 0008). Named by the UTC day, so the server takes one a day from any of my
+    /// devices. The push text is fixed by the receiver, in their language; `text` only
+    /// fills the field.
+    static func timeZoneSyncNudge(now: Date) -> PartnerNudge {
+        PartnerNudge(kind: .timeZoneSync, subjectID: reminderDay(now), text: PartnerNudgeKind.timeZoneSync.rawValue)
+    }
+
+    static func isSameReminderDay(_ a: Date, _ b: Date) -> Bool {
+        reminderDay(a) == reminderDay(b)
+    }
+
+    /// `yyyy-MM-dd` in UTC.
+    private static func reminderDay(_ date: Date) -> String {
+        date.formatted(.iso8601.year().month().day())
     }
 
     static func isNudged(

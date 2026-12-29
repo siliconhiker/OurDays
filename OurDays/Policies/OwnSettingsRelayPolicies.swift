@@ -42,9 +42,43 @@ struct OwnRelayedSettings: Codable, Equatable {
         let partnerID: String
         let date: Date
         /// The last time a device of mine saw this pairing still in place after an
-        /// unpair was recorded (decision 0021). A clear stamped by one device while
+        /// unpair was recorded (pairing-sync-integrity decision 0021). A clear stamped by one device while
         /// another stays paired to the same person doesn't end the pairing.
         var confirmedAt: Date? = nil
+    }
+
+    /// What my partner sees of my zone (calendar-ux-fixes decision 0008). Turning it off is
+    /// an edit too. Following never carries a fixed zone, whatever was read.
+    struct OwnZone: Codable, Equatable {
+        let followsDevice: Bool
+        let pinnedIdentifier: String?
+        /// The partner this was set for; it applies to nobody else.
+        let partnerID: String?
+        let updatedAt: Date
+
+        var mode: OwnZoneReportPolicy.Mode {
+            .init(followsDevice: followsDevice, pinnedIdentifier: pinnedIdentifier)
+        }
+
+        init(mode: OwnZoneReportPolicy.Mode, partnerID: String?, updatedAt: Date) {
+            followsDevice = mode.followsDevice
+            pinnedIdentifier = mode.pinnedIdentifier
+            self.partnerID = MemberIDPolicy.normalized(partnerID)
+            self.updatedAt = updatedAt
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            // Only development builds wrote it without `followsDevice`: rather report too little.
+            self.init(
+                mode: .init(
+                    followsDevice: try values.decodeIfPresent(Bool.self, forKey: .followsDevice) ?? false,
+                    pinnedIdentifier: try values.decodeIfPresent(String.self, forKey: .pinnedIdentifier)
+                ),
+                partnerID: try values.decodeIfPresent(String.self, forKey: .partnerID),
+                updatedAt: try values.decode(Date.self, forKey: .updatedAt)
+            )
+        }
     }
 
     var partnerNote: PartnerNote?
@@ -61,6 +95,7 @@ struct OwnRelayedSettings: Codable, Equatable {
     /// iPhone to look for a record the Mac already made before starting one of its own
     /// (`OwnEventUploadPolicy`).
     var macUploadsOwnEventsAt: Date?
+    var ownZone: OwnZone?
 
     static let empty = OwnRelayedSettings()
 }
@@ -97,7 +132,8 @@ enum OwnSettingsRelayMergePolicy {
                 calendar: calendar
             ),
             pairingClearedAt: clearedAt,
-            macUploadsOwnEventsAt: [local.macUploadsOwnEventsAt, cloud.macUploadsOwnEventsAt].compactMap { $0 }.max()
+            macUploadsOwnEventsAt: [local.macUploadsOwnEventsAt, cloud.macUploadsOwnEventsAt].compactMap { $0 }.max(),
+            ownZone: newer(local.ownZone, cloud.ownZone, \.updatedAt)
         )
     }
 
@@ -169,6 +205,14 @@ enum OwnSettingsRelayAdoptionPolicy {
         return relayedAt > localAt
     }
 
+    /// The merge keeps the cloud copy on a tie, so a different setting from the same second
+    /// is taken here as well; two devices that each kept their own would rewrite the zone
+    /// my partner sees in turns.
+    static func adoptsOwnZone(relayed: OwnRelayedSettings.OwnZone, local: OwnRelayedSettings.OwnZone?) -> Bool {
+        guard let local else { return true }
+        return relayed.updatedAt > local.updatedAt || (relayed.updatedAt == local.updatedAt && relayed != local)
+    }
+
     /// A note for the current partner means the user already went through the note and
     /// pairing-safety prompts on another device.
     static func adoptsPartnerNote(_ note: OwnRelayedSettings.PartnerNote, currentPartnerID: String?) -> Bool {
@@ -178,17 +222,34 @@ enum OwnSettingsRelayAdoptionPolicy {
 
     /// A relayed selection that matches nothing here leaves this device's own selection
     /// alone, so the app still has a calendar to show (e.g. the iPhone only shares its
-    /// "On My iPhone" ShareCal calendar).
+    /// "On My iPhone" ShareCal calendar), except for calendars the previous relayed copy had
+    /// and this one doesn't: those were unchecked, and unchecking takes events back from the
+    /// partner (pairing-sync-integrity decision 0026).
+    ///
+    /// Checked calendars here that no reference can name (two of one title in one account)
+    /// stay checked: the relayed copy says nothing about them.
     static func calendarSelection(
         relayed: OwnRelayedSettings.Calendars,
-        calendars: [CalendarDescriptor]
+        calendars: [CalendarDescriptor],
+        localSelection: Set<String> = [],
+        previousReferences: Set<CalendarReference> = []
     ) -> Set<String>? {
-        let ids = CalendarSelectionRelayPolicy.localIDs(for: Set(relayed.references), calendars: calendars)
-        return ids.isEmpty ? nil : ids
+        let references = Set(relayed.references)
+        let ids = CalendarSelectionRelayPolicy.localIDs(for: references, calendars: calendars)
+        guard !ids.isEmpty else {
+            let unchecked = CalendarSelectionRelayPolicy.localIDs(
+                for: previousReferences.subtracting(references),
+                calendars: calendars
+            ).intersection(localSelection)
+            return unchecked.isEmpty ? nil : localSelection.subtracting(unchecked)
+        }
+        let named = Set(CalendarSelectionRelayPolicy.uniqueCalendars(calendars).values.map(\.id))
+        let unnamed = Set(calendars.map(\.id)).subtracting(named)
+        return ids.union(localSelection.intersection(unnamed))
     }
 }
 
-/// The pairing day follows the user to their other devices (decision 0014). A device
+/// The pairing day follows the user to their other devices (pairing-sync-integrity decision 0014). A device
 /// that joins later can't know it: the first sync there would count from today, and the
 /// share root's creation date (used after a reinstall) is the day the invitation was
 /// made, which can be days before the partner accepted.
@@ -215,7 +276,7 @@ enum PairingDateRelayPolicy {
     }
 
     /// A pairing is over once an unpair was recorded after it began, unless a device
-    /// confirmed it still in place since then (decision 0021).
+    /// confirmed it still in place since then (pairing-sync-integrity decision 0021).
     static func isLive(_ pairing: OwnRelayedSettings.Pairing, clearedAt: Date?, calendar: Calendar = .current) -> Bool {
         guard let clearedAt else { return true }
         if let confirmedAt = pairing.confirmedAt, confirmedAt >= clearedAt { return true }

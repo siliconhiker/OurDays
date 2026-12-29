@@ -28,40 +28,37 @@ final class ActivityFeedPolicyTests: XCTestCase {
         XCTAssertEqual(items[1].eventMirrorID, "B")
     }
 
+    func testThreadOfAWithdrawnEventIsNeitherListedNorCounted() {
+        let withdrawn = mirror(id: "A", title: "Dinner").withdrawn(at: Date(timeIntervalSince1970: 400))
+        let comments = [comment(event: "A", author: partner, body: "hi", at: 300)]
+
+        XCTAssertTrue(ActivityFeedPolicy.items(
+            comments: comments, mirrors: [withdrawn], invitations: [], currentMemberID: me, lastSeenActivityAt: nil
+        ).isEmpty)
+        XCTAssertEqual(ActivityFeedPolicy.unreadCount(
+            comments: comments, mirrors: [withdrawn], invitations: [], currentMemberID: me, lastSeenActivityAt: nil
+        ), 0)
+    }
+
     func testUnreadCountsPartnerCommentsNewerThanLastSeen() {
         let comments = [
             comment(event: "A", author: partner, body: "old", at: 100),
             comment(event: "A", author: partner, body: "new", at: 200),
+            // My own comment is never unread, with or without a cursor.
             comment(event: "A", author: me, body: "mine", at: 300),
         ]
+        func unread(since lastSeen: Date?) -> Int {
+            ActivityFeedPolicy.unreadCount(
+                comments: comments,
+                mirrors: [mirror(id: "A", title: "Dinner")],
+                invitations: [],
+                currentMemberID: me,
+                lastSeenActivityAt: lastSeen
+            )
+        }
 
-        let count = ActivityFeedPolicy.unreadCount(
-            comments: comments,
-            mirrors: [mirror(id: "A", title: "Dinner")],
-            invitations: [],
-            currentMemberID: me,
-            lastSeenActivityAt: Date(timeIntervalSince1970: 150)
-        )
-
-        XCTAssertEqual(count, 1)
-    }
-
-    func testNilLastSeenTreatsAllPartnerCommentsAsUnread() {
-        let comments = [
-            comment(event: "A", author: partner, body: "a", at: 100),
-            comment(event: "A", author: partner, body: "b", at: 200),
-            comment(event: "A", author: me, body: "mine", at: 300),
-        ]
-
-        let count = ActivityFeedPolicy.unreadCount(
-            comments: comments,
-            mirrors: [mirror(id: "A", title: "Dinner")],
-            invitations: [],
-            currentMemberID: me,
-            lastSeenActivityAt: nil
-        )
-
-        XCTAssertEqual(count, 2)
+        XCTAssertEqual(unread(since: Date(timeIntervalSince1970: 150)), 1, "only the partner's comment after the cursor")
+        XCTAssertEqual(unread(since: nil), 2, "no cursor yet: every partner comment")
     }
 
     func testIgnoresDeletedComments() {
@@ -223,8 +220,9 @@ final class LocalNotificationPolicyTests: XCTestCase {
 
     func testNotifiesOnlyPartnerCommentsOnMyEvents() {
         let mirrors = [mirror(id: "M1", owner: me, title: "Dinner"), mirror(id: "P1", owner: partner)]
+        let late = comment(event: "M1", author: partner, body: "late", at: 2_000)
         let comments = [
-            comment(event: "M1", author: partner, body: "late", at: 2_000),
+            late,
             comment(event: "M1", author: me, body: "ok", at: 2_100),
             comment(event: "P1", author: partner, body: "mine", at: 2_200),
             comment(event: "M1", author: partner, body: "old", at: 500),
@@ -240,6 +238,23 @@ final class LocalNotificationPolicyTests: XCTestCase {
         )
 
         XCTAssertEqual(planned.map(\.kind), [.partnerCommentedOnMyEvent(eventTitle: "Dinner", commentBody: "late")])
+        XCTAssertEqual(
+            planned.map(\.id), ["comment-\(late.id)"],
+            "the id is the notification request identifier: the same comment must not notify twice"
+        )
+    }
+
+    func testCommentOnAWithdrawnEventDoesNotNotify() {
+        let planned = LocalNotificationPolicy.pending(
+            comments: [comment(event: "M1", author: partner, body: "hi", at: 2_000)],
+            mirrors: [mirror(id: "M1", owner: me, title: "Dinner").withdrawn(at: Date(timeIntervalSince1970: 2_100))],
+            invitations: [],
+            accessRequests: [],
+            currentMemberID: me,
+            since: since
+        )
+
+        XCTAssertTrue(planned.isEmpty)
     }
 
     func testSkipsOnlyTheCommentsWhosePushWasSeen() {
@@ -348,6 +363,21 @@ final class LocalNotificationPolicyTests: XCTestCase {
 
     }
 
+    func testTimeZoneReminderIsOnePerUTCDay() throws {
+        let formatter = ISO8601DateFormatter()
+        let lateOnThe28th = try XCTUnwrap(formatter.date(from: "2026-12-28T23:59:59Z"))
+        let earlyOnThe29th = try XCTUnwrap(formatter.date(from: "2026-12-29T00:00:00Z"))
+        let nudge = PartnerNudgePolicy.timeZoneSyncNudge(now: lateOnThe28th)
+        XCTAssertEqual(
+            PartnerNudgePolicy.recordName(kind: nudge.kind, subjectID: nudge.subjectID),
+            "nudge:time-zone-sync:2026-12-28"
+        )
+        XCTAssertEqual(nudge, PartnerNudgePolicy.timeZoneSyncNudge(now: lateOnThe28th.addingTimeInterval(-3_600)))
+        XCTAssertNotEqual(nudge, PartnerNudgePolicy.timeZoneSyncNudge(now: earlyOnThe29th))
+        XCTAssertTrue(PartnerNudgePolicy.isSameReminderDay(lateOnThe28th, lateOnThe28th.addingTimeInterval(-3_600)))
+        XCTAssertFalse(PartnerNudgePolicy.isSameReminderDay(lateOnThe28th, earlyOnThe29th))
+    }
+
     func testNotifiesNewInvitationsToMe() {
         let invitations = [
             invitation(creator: partner, invitee: me, title: "Trip", status: .pending, createdAt: 2_000, updatedAt: 2_000),
@@ -409,22 +439,8 @@ final class LocalNotificationPolicyTests: XCTestCase {
         ])
     }
 
-    func testProducesStableDedupeIDs() {
-        let c = comment(event: "M1", author: partner, body: "late", at: 2_000)
-        let planned = LocalNotificationPolicy.pending(
-            comments: [c],
-            mirrors: [mirror(id: "M1", owner: me)],
-            invitations: [],
-            accessRequests: [],
-            currentMemberID: me,
-            since: since
-        )
-
-        XCTAssertEqual(planned.map(\.id), ["comment-\(c.id)"])
-    }
-
     func testEventOnlyChangesProduceNoNotifications() {
-        // Decision 0002 (silent-push model): a sync whose only changes are the
+        // notifications decision 0002 (silent-push model): a sync whose only changes are the
         // partner's calendar events (EventMirror) must produce zero user-facing
         // notifications. This is the invariant that keeps switching the CloudKit
         // push to silent from resurrecting the phantom "动态" notifications — the
@@ -522,64 +538,34 @@ final class LocalNotificationPolicyTests: XCTestCase {
 final class LocalNotificationContentPolicyTests: XCTestCase {
     private let strings = ShareCalStrings(language: .english)
 
-    func testCommentContentIncludesEventTitleAndCommentBody() {
-        let content = LocalNotificationContentPolicy.content(
-            for: .partnerCommentedOnMyEvent(eventTitle: "Dinner", commentBody: "running late"),
-            strings: strings,
-            partnerName: "Yoki"
-        )
+    func testEachKindHasItsOwnTitleAndBody() {
+        let rows: [(kind: LocalNotificationKind, title: String, body: String)] = [
+            (.partnerCommentedOnMyEvent(eventTitle: "Dinner", commentBody: "running late"), strings.notifCommentTitle, "Dinner: running late"),
+            (.invitationReceived(title: "Weekend Trip"), strings.notifInviteReceivedTitle, "Weekend Trip"),
+            (.invitationAccepted(title: "Weekend Trip"), strings.notifInviteAcceptedTitle, "Weekend Trip"),
+            (.invitationDeclined(title: "Weekend Trip"), strings.notifInviteDeclinedTitle, "Weekend Trip"),
+            (.accessRequestReceived, strings.notifAccessRequestTitle, strings.notifAccessRequestBody),
+            (.accessRequestAnswered(approved: true), strings.notifAccessApprovedTitle, strings.notifAccessAnsweredBody),
+            (.accessRequestAnswered(approved: false), strings.notifAccessDeclinedTitle, strings.notifAccessAnsweredBody),
+        ]
 
-        XCTAssertFalse(content.title.isEmpty)
-        XCTAssertTrue(content.body.contains("Dinner"))
-        XCTAssertTrue(content.body.contains("running late"))
-    }
-
-    func testInvitationReceivedContentUsesInviteTitle() {
-        let content = LocalNotificationContentPolicy.content(
-            for: .invitationReceived(title: "Weekend Trip"),
-            strings: strings,
-            partnerName: "Yoki"
-        )
-
-        XCTAssertFalse(content.title.isEmpty)
-        XCTAssertTrue(content.body.contains("Weekend Trip"))
-    }
-
-    func testAccessRequestApprovedAndDeclinedDiffer() {
-        let approved = LocalNotificationContentPolicy.content(
-            for: .accessRequestAnswered(approved: true),
-            strings: strings,
-            partnerName: "Yoki"
-        )
-        let declined = LocalNotificationContentPolicy.content(
-            for: .accessRequestAnswered(approved: false),
-            strings: strings,
-            partnerName: "Yoki"
-        )
-
-        XCTAssertNotEqual(approved.title, declined.title)
-        XCTAssertFalse(approved.title.isEmpty)
-        XCTAssertFalse(declined.title.isEmpty)
+        for row in rows {
+            let content = LocalNotificationContentPolicy.content(for: row.kind, strings: strings, partnerName: "Yoki")
+            XCTAssertEqual(content.title, row.title, "\(row.kind)")
+            XCTAssertEqual(content.body, row.body, "\(row.kind)")
+            XCTAssertFalse(content.title.isEmpty, "\(row.kind)")
+        }
+        // The expected titles come from the same strings, so two kinds sharing one text
+        // (approved and declined, say) would pass the loop.
+        XCTAssertEqual(Set(rows.map(\.title)).count, rows.count)
     }
 }
 
 final class AppIconBadgePolicyTests: XCTestCase {
-    func testSumsUnreadActivityAndPendingActions() {
-        XCTAssertEqual(
-            AppIconBadgePolicy.badgeCount(unreadActivityCount: 2, pendingInviteCount: 3), 5
-        )
-    }
-
-    func testZeroWhenNothingOutstandingClearsTheBadge() {
-        XCTAssertEqual(
-            AppIconBadgePolicy.badgeCount(unreadActivityCount: 0, pendingInviteCount: 0), 0
-        )
-    }
-
-    func testNeverNegative() {
-        XCTAssertEqual(
-            AppIconBadgePolicy.badgeCount(unreadActivityCount: -1, pendingInviteCount: 0), 0
-        )
+    func testBadgeIsTheSumAndNeverNegative() {
+        XCTAssertEqual(AppIconBadgePolicy.badgeCount(unreadActivityCount: 2, pendingInviteCount: 3), 5, "sum")
+        XCTAssertEqual(AppIconBadgePolicy.badgeCount(unreadActivityCount: 0, pendingInviteCount: 0), 0, "nothing outstanding clears the badge")
+        XCTAssertEqual(AppIconBadgePolicy.badgeCount(unreadActivityCount: -1, pendingInviteCount: 0), 0, "never negative")
     }
 }
 

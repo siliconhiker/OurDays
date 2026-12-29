@@ -35,8 +35,9 @@ final class ShareCalAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         if notification.request.trigger is UNPushNotificationTrigger {
-            // The visible pushes are the partner's new comment (decision 0004) and
-            // their invitation nudges (decision 0005). Show
+            // The visible pushes are the partner's new comment (notifications decision 0004) and
+            // their nudges (invitations and answers, notifications decision 0005; time zone
+            // reminders, calendar-ux-fixes decision 0008). Show
             // it, and kick off a sync so the comment itself is on screen too (the
             // scenePhase sync won't fire — the app is already active). The sync does
             // not post that comment again (LocalNotificationPolicy).
@@ -95,7 +96,7 @@ final class ShareCalAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        // CloudKit silent (content-available) push (decision 0002): run the sync to
+        // CloudKit silent (content-available) push (notifications decision 0002): run the sync to
         // completion right here in the background, then report. The shared runner uses
         // the SAME SettingsStore/AppServices instances as the live UI, so a delivery
         // while the app is foregrounded updates the UI too — no separate signal needed.
@@ -164,6 +165,9 @@ enum ShareCalNotificationSetup {
                 .invitationReceived: strings.notifInvitePushTitle(partnerName),
                 .invitationAccepted: strings.notifInviteAcceptedPushTitle(partnerName),
                 .invitationDeclined: strings.notifInviteDeclinedPushTitle(partnerName),
+                .timeZoneSync: strings.notifTimeZoneSyncPushTitle(partnerName),
+            ], bodies: [
+                .timeZoneSync: strings.notifTimeZoneSyncPushBody,
             ])
             await cloudKit.purgeExpiredPartnerNudges()
         } catch {

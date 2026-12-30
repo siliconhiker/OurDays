@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import SwiftData
 import UIKit
+import UserNotifications
 
 @MainActor
 enum ShareCalLaunchDiagnostics {
@@ -13,6 +14,7 @@ enum ShareCalLaunchDiagnostics {
         arguments: [String] = ProcessInfo.processInfo.arguments
     ) async {
         #if DEBUG
+        if arguments.contains("-ShareCalListDelivered") { await listDeliveredNotifications() }
         // First, so nothing later in this launch works on data about to be deleted.
         if ShareCalLaunchDiagnosticPolicy.shouldPurgeSmokeTestData(arguments: arguments) {
             do {
@@ -317,6 +319,10 @@ enum ShareCalLaunchDiagnostics {
         if ShareCalLaunchDiagnosticPolicy.shouldWatchOwnZone(arguments: arguments) {
             Task { await watchOwnZone(services: services, settings: settings) }
         }
+        if arguments.contains("-ShareCalSendZoneReminder") {
+            let result = await services.cloudKit.sendTimeZoneSyncReminder(partnerMemberID: settings.partnerShareOwnerID ?? "")
+            NSLog("%@ sendZoneReminder result=%@", diag, String(describing: result))
+        }
         if let index = arguments.firstIndex(of: "-ShareCalPictureMove"), index + 1 < arguments.count {
             Task { await pictureMove(to: arguments[index + 1], settings: settings) }
         }
@@ -555,6 +561,20 @@ enum ShareCalLaunchDiagnostics {
             }
             lookedAt = .now
             try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    /// Scratch branch only: what macOS shows for this app. A push from iCloud has another
+    /// trigger than a notification the app posted itself, and a date from before this launch.
+    private static func listDeliveredNotifications() async {
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        let delivered = await center.deliveredNotifications()
+        NSLog("%@ delivered count=%d authorization=%d launched=%@", diag, delivered.count, status.rawValue, Date.now.ISO8601Format())
+        for notification in delivered {
+            NSLog("%@ deliveredItem push=%@ date=%@ title=%@ body=%@", diag,
+                  notification.request.trigger is UNPushNotificationTrigger ? "yes" : "no",
+                  notification.date.ISO8601Format(), notification.request.content.title, notification.request.content.body)
         }
     }
 

@@ -41,6 +41,15 @@ printf '%s' "$OWNER_ID" | shasum -a 256 | cut -d ' ' -f 1 > "$MAC_SHARED/inbox/a
 beat="$(stat -f %m "$MAC_SHARED/outbox/alive" 2>/dev/null || echo 0)"
 [ $(($(date +%s) - beat)) -lt 15 ] || fail "the agent isn't running in the other macOS user"
 
+log "The Mac registers for pushes, then quits..."
+launch_mac_app "macpic-register" -ShareCalListDelivered -ShareCalForceSync
+wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "the Mac syncs" >/dev/null
+sleep 10
+grep -aE "ShareCalDiag delivered|remote notifications|authorization error|subscription setup error" "$CONSOLE_LOG" | sed 's/.*ShareCal/  ShareCal/' >&2 || true
+launch_mac_app "macpic-closed"   # no arguments: the agent closes the app
+sleep 5
+PUSHES_FROM="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
 JOINT_TITLE="Zone Joint Event $$"
 log "Owner and Partner share a joint event..."
 launch_app "$OWNER_UDID" "macpic-invite" -ShareCalSeedCalendarEvent -ShareCalSeedCalendarEventTitle "$JOINT_TITLE" \
@@ -48,9 +57,14 @@ launch_app "$OWNER_UDID" "macpic-invite" -ShareCalSeedCalendarEvent -ShareCalSee
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag seedInvitation succeeded" $DIAG_TIMEOUT "Owner invites" >/dev/null
 launch_app "$PARTNER_UDID" "macpic-accept" -ShareCalAcceptInvitation
 wait_for_console "$CONSOLE_LOG" "ShareCalDiag acceptInvitation succeeded" $DIAG_TIMEOUT "Partner accepts" >/dev/null
-log "The Mac syncs..."
-launch_mac_app "macpic-sync" -ShareCalForceSync
+launch_app "$PARTNER_UDID" "macpic-remind" -ShareCalSendZoneReminder
+wait_for_console "$CONSOLE_LOG" "ShareCalDiag sendZoneReminder result=" $DIAG_TIMEOUT "Partner sends the reminder" | tail -1 | sed 's/.*ShareCalDiag /  /' >&2
+sleep 60
+
+log "The Mac opens again (it was closed since $PUSHES_FROM) and lists what macOS showed for it..."
+launch_mac_app "macpic-sync" -ShareCalListDelivered -ShareCalForceSync
 wait_for_console "$CONSOLE_LOG" "foregroundSync finished" $SYNC_TIMEOUT "the Mac syncs" >/dev/null
+grep -a "ShareCalDiag delivered" "$CONSOLE_LOG" | sed 's/.*ShareCalDiag /  /' >&2 || true
 
 for view in day week; do
   for build in fixed old; do

@@ -541,7 +541,7 @@ enum ShareCalLaunchDiagnostics {
     }
 
     /// So a script can tell that a device really runs the version it was updated to.
-    private static let recordNaming = "calendar-ids"
+    private static let recordNaming = "opaque"
 
     /// Syncs, then reads the record back from the cloud (my own zone, else the partner's
     /// shared one) and from this device's store.
@@ -954,6 +954,11 @@ enum ShareCalLaunchDiagnostics {
             FetchDescriptor<LocalEventShadow>(predicate: #Predicate { $0.isTombstone == false })
         )) ?? []
         let persistedOwn = persisted.filter { $0.ownerMemberID == settings.currentMemberID }
+        let defaultRecordNames = EventMirrorKeyPolicy.defaultRecordNames(
+            for: ownEvents,
+            ownerMemberID: settings.currentMemberID,
+            existingShadows: liveShadows
+        )
         return OwnEventTwinPolicy.adoptingPersistedKeys(
             CalendarDisplayMirrorPolicy.displayMirrors(
                 from: ownEvents,
@@ -964,8 +969,10 @@ enum ShareCalLaunchDiagnostics {
                     existingMirrors: persistedOwn.filter {
                         !$0.id.hasPrefix(CalendarDisplayMirrorPolicy.transientIDPrefix)
                     },
+                    defaultRecordNames: defaultRecordNames,
                     matchesMovedSeries: false
-                )
+                ),
+                defaultRecordNames: defaultRecordNames
             ),
             persistedOwn: persistedOwn
         )

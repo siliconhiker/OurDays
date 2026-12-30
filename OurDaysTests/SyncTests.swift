@@ -2821,3 +2821,128 @@ final class CalendarWithdrawalPolicyTests: XCTestCase {
         XCTAssertNil(adopted([elsewhere], local: ["phone-work"], previous: [elsewhere]), "never relayed, so never unchecked")
     }
 }
+
+/// Next to another calendar's withdrawn record (pairing-sync-integrity decision 0026), an
+/// event that already has a record of its own keeps it, and with it the comments.
+final class WithdrawnRecordOwnershipTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_000_000)
+
+    private func event(id: String, calendar: String, title: String) -> CalendarSourceEvent {
+        CalendarSourceEvent(
+            eventIdentifier: id,
+            calendarIdentifier: calendar,
+            calendarTitle: title,
+            calendarColorHex: calendar == "cal-home" ? "#3A86FF" : "#FF2D55",
+            startDate: Date(timeIntervalSince1970: 1_800),
+            endDate: Date(timeIntervalSince1970: 3_600),
+            occurrenceStartDate: Date(timeIntervalSince1970: 1_800),
+            isAllDay: false,
+            timeZoneIdentifier: "Asia/Shanghai",
+            title: "Dinner",
+            location: nil,
+            notes: nil,
+            url: nil,
+            externalIdentifier: "UID-SHARED"
+        )
+    }
+
+    /// One invitation in Home and Work, Home unchecked. Returns Work's record name before
+    /// and after a sync in which its calendar is called `workTitle`.
+    private func workRecordName(
+        workTitle: String,
+        workWasDeletedHere: Bool,
+        workEventID: String = "work",
+        includeKeptKey: Bool = true
+    ) -> (before: String, after: String, homeKey: String) {
+        let uploaded = EventMirrorService().makeMirrors(
+            from: [event(id: "home", calendar: "cal-home", title: "Home"), event(id: "work", calendar: "cal-work", title: "Work")],
+            selectedCalendarIDs: ["cal-home", "cal-work"],
+            ownerMemberID: "_me",
+            visibility: .fullDetails
+        )
+        let home = uploaded.first { $0.sourceCalendarTitle == "Home" }!
+        let work = uploaded.first { $0.sourceCalendarTitle == "Work" }!
+        if workWasDeletedHere { work.deletedAt = now }
+
+        let today = event(id: workEventID, calendar: "cal-work", title: workTitle)
+        let defaults = EventMirrorKeyPolicy.defaultRecordNames(for: [today], ownerMemberID: "_me")
+        let result = OwnRecordAdoptionPolicy.resolve(
+            events: [today],
+            ownerMemberID: "_me",
+            defaultRecordNames: defaults,
+            stableKeys: EventStableKeyPolicy.stableKeys(for: [today]),
+            keptKeys: includeKeptKey ? [EventMirrorKeyPolicy.makeMirrorKey(for: today): work.mirrorKey] : [:],
+            confirmedKeys: workWasDeletedHere ? [] : [work.mirrorKey],
+            confirmedTombstoneKeys: workWasDeletedHere ? [home.mirrorKey, work.mirrorKey] : [home.mirrorKey],
+            cloudOwnMirrors: [home.withdrawn(at: now), work],
+            cloudCoversWholeZone: true,
+            ownCalendarIDs: ["cal-home", "cal-work"],
+            now: now.addingTimeInterval(60)
+        )
+        return (
+            work.mirrorKey,
+            EventMirrorKeyPolicy.mirrorKey(
+                for: today, ownerMemberID: "_me", keptKeys: result.keptKeys, defaultRecordNames: defaults
+            ),
+            home.mirrorKey
+        )
+    }
+
+    func testRenamingACalendarKeepsItsLiveRecord() {
+        let work = workRecordName(workTitle: "Office", workWasDeletedHere: false)
+        XCTAssertEqual(work.after, work.before)
+        XCTAssertNotEqual(work.after, work.homeKey)
+    }
+
+    func testAnEventThatComesBackRevivesItsOwnRecord() {
+        let work = workRecordName(workTitle: "Work", workWasDeletedHere: true)
+        XCTAssertEqual(work.after, work.before)
+        XCTAssertNotEqual(work.after, work.homeKey)
+    }
+
+    func testRecreatedWorkEventStillRevivesWorkTombstoneInsteadOfHomeWithdrawnRecord() {
+        let work = workRecordName(
+            workTitle: "Work",
+            workWasDeletedHere: true,
+            workEventID: "work-recreated",
+            includeKeptKey: false
+        )
+        XCTAssertEqual(work.after, work.before)
+        XCTAssertNotEqual(work.after, work.homeKey)
+    }
+
+    func testRecheckingHomeWhileWorkIsDeletedStillReclaimsHomeWithdrawnRecord() {
+        let uploaded = EventMirrorService().makeMirrors(
+            from: [event(id: "home", calendar: "cal-home", title: "Home"), event(id: "work", calendar: "cal-work", title: "Work")],
+            selectedCalendarIDs: ["cal-home", "cal-work"],
+            ownerMemberID: "_me",
+            visibility: .fullDetails
+        )
+        let home = uploaded.first { $0.sourceCalendarTitle == "Home" }!
+        let work = uploaded.first { $0.sourceCalendarTitle == "Work" }!
+        work.deletedAt = now
+
+        let recheckedHome = event(id: "home", calendar: "cal-home", title: "Home")
+        let defaults = EventMirrorKeyPolicy.defaultRecordNames(for: [recheckedHome], ownerMemberID: "_me")
+        let result = OwnRecordAdoptionPolicy.resolve(
+            events: [recheckedHome],
+            ownerMemberID: "_me",
+            defaultRecordNames: defaults,
+            stableKeys: EventStableKeyPolicy.stableKeys(for: [recheckedHome]),
+            keptKeys: [:],
+            confirmedKeys: [],
+            confirmedTombstoneKeys: [home.mirrorKey, work.mirrorKey],
+            cloudOwnMirrors: [home.withdrawn(at: now), work],
+            cloudCoversWholeZone: true,
+            ownCalendarIDs: ["cal-home", "cal-work"],
+            now: now.addingTimeInterval(60)
+        )
+        XCTAssertTrue(result.heldKeys.isEmpty)
+        XCTAssertEqual(
+            EventMirrorKeyPolicy.mirrorKey(
+                for: recheckedHome, ownerMemberID: "_me", keptKeys: result.keptKeys, defaultRecordNames: defaults
+            ),
+            home.mirrorKey
+        )
+    }
+}

@@ -460,6 +460,30 @@ enum OwnRecordAdoptionPolicy {
             return records.contains { isRecentForeignTombstone($0, ignoreOwnConfirmed: isShared) }
         }
 
+        // An event with a record of its own (live and confirmed here, or its own confirmed
+        // non-withdrawn tombstone it is about to revive) never takes another calendar's
+        // withdrawn record.
+        let revivesOwnRecord = events.indices.map { index -> Bool in
+            guard !isConfirmed[index] else { return false }
+            let current = currentKeys[index]
+            if confirmedTombstoneKeys.contains(current),
+               let record = cloudByKey[current],
+               record.deletedAt != nil,
+               !record.isWithdrawn,
+               keptKeys[localKeys[index]] != nil || record.sourceCalendarTitle == events[index].calendarTitle {
+                return true
+            }
+            let stableKey = eventStableKeys[index]
+            guard !stableKey.isEmpty else { return false }
+            let matching = cloudRecords(forStableKey: stableKey, indexes: [index])
+            return matching.contains { record in
+                record.deletedAt != nil
+                    && !record.isWithdrawn
+                    && confirmedTombstoneKeys.contains(record.mirrorKey)
+                    && record.sourceCalendarTitle == events[index].calendarTitle
+            }
+        }
+
         // Assign cloud records for any stable key that has multiple local events, multiple
         // live cloud records, or withdrawn records alongside live/multiple records (so an
         // unchecked calendar returning reclaims its withdrawn record instead of stealing
@@ -490,6 +514,7 @@ enum OwnRecordAdoptionPolicy {
                 live,
                 withdrawn: withdrawn,
                 among: open.map { (event: events[$0], currentKey: currentKeys[$0]) },
+                hasOwnRecord: open.map { isConfirmed[$0] || revivesOwnRecord[$0] },
                 ownOriginKeys: ownOriginKeys
             )
             for (index, share) in zip(open, shares) {
@@ -549,6 +574,31 @@ enum OwnRecordAdoptionPolicy {
             } else if let legacyMatch = uniqueUnkeyedMatchByIndex[index] {
                 // Adopt legacy pre-0016 record in place and upload once to backfill stableKey.
                 proposals.append(.adopt(legacyMatch.mirrorKey, fromCloud: false))
+            } else if revivesOwnRecord[index],
+                      let ownTombstone = { () -> String? in
+                          let ownTombstones = records.filter {
+                              $0.deletedAt != nil && !$0.isWithdrawn && confirmedTombstoneKeys.contains($0.mirrorKey)
+                          }
+                          let pinnedByShadow = Set(localKeys.compactMap { keptKeys[$0] })
+                          let currentPinned = keptKeys[localKeys[index]] != nil
+                          if let exact = ownTombstones.first(where: { $0.mirrorKey == current }),
+                             !claimedOwnTombstones.contains(current),
+                             currentPinned || exact.sourceCalendarTitle == events[index].calendarTitle {
+                              return current
+                          }
+                          let sameTitle = ownTombstones.filter {
+                              !pinnedByShadow.contains($0.mirrorKey)
+                                  && !claimedOwnTombstones.contains($0.mirrorKey)
+                                  && $0.sourceCalendarTitle == events[index].calendarTitle
+                          }
+                          return preferred(sameTitle.map(\.mirrorKey))
+                      }() {
+                claimedOwnTombstones.insert(ownTombstone)
+                if ownTombstone == current {
+                    proposals.append(.keep(fromCloud: false))
+                } else {
+                    proposals.append(.adopt(ownTombstone, fromCloud: false))
+                }
             } else if withdrawnKeys.contains(current) {
                 proposals.append(.keep(fromCloud: false))
             } else if !isShared, let withdrawnKey = preferred(withdrawn.map(\.mirrorKey)) {
@@ -720,6 +770,7 @@ enum OwnRecordAdoptionPolicy {
         _ live: [EventMirror],
         withdrawn: [EventMirror] = [],
         among events: [(event: CalendarSourceEvent, currentKey: String)],
+        hasOwnRecord: [Bool],
         ownOriginKeys: Set<String>
     ) -> [EventMirror?] {
         guard !events.isEmpty, !live.isEmpty || !withdrawn.isEmpty else {
@@ -748,9 +799,10 @@ enum OwnRecordAdoptionPolicy {
             }
         }
 
-        // Pass 2: unmatched events reclaim withdrawn records (their calendar titles were
-        // cleared on withdrawal; shadow keys, times, and calendar colors tell them apart).
-        let unmatchedAfterLiveTitles = events.indices.filter { shares[$0] == nil }
+        // Pass 2: unmatched events without a record of their own reclaim withdrawn records
+        // (their calendar titles were cleared on withdrawal; shadow keys, times, and
+        // calendar colors tell them apart).
+        let unmatchedAfterLiveTitles = events.indices.filter { shares[$0] == nil && !hasOwnRecord[$0] }
         if !unmatchedAfterLiveTitles.isEmpty, !withdrawn.isEmpty {
             let assigned = assignBucket(
                 withdrawn,

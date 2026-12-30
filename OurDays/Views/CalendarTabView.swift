@@ -25,7 +25,7 @@ struct CalendarTabView: View {
     @Query(sort: \EventInvitation.startDate) private var invitations: [EventInvitation]
     @Query(sort: \EventComment.createdAt) private var comments: [EventComment]
     @State private var selectedDate = Date()
-    @State private var mode: CalendarMode = .day
+    @State private var mode: CalendarMode = ProcessInfo.processInfo.arguments.contains("-ShareCalWeek") ? .week : .day
     @State private var selectedEvent: EventMirror?
     @State private var selectedJointEvent: JointScheduleEvent?
     @State private var focusedJointEventID: String?

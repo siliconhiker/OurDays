@@ -317,6 +317,9 @@ enum ShareCalLaunchDiagnostics {
         if ShareCalLaunchDiagnosticPolicy.shouldWatchOwnZone(arguments: arguments) {
             Task { await watchOwnZone(services: services, settings: settings) }
         }
+        if let index = arguments.firstIndex(of: "-ShareCalPictureMove"), index + 1 < arguments.count {
+            Task { await pictureMove(to: arguments[index + 1], settings: settings) }
+        }
         if let move = ShareCalLaunchDiagnosticPolicy.deviceMove(arguments: arguments) {
             Task { await moveDevice(to: move.zone, moment: move.moment, settings: settings) }
         }
@@ -552,6 +555,65 @@ enum ShareCalLaunchDiagnostics {
             }
             lookedAt = .now
             try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    /// Scratch branch only: the app's own pictures of its window, on standard output, before
+    /// this process moves to another zone, there, and back home. Only this process moves.
+    private static func pictureMove(to zone: String, settings: SettingsStore) async {
+        try? await Task.sleep(for: .seconds(10))
+        while settings.syncPhase == .syncing { try? await Task.sleep(for: .milliseconds(200)) }
+        try? await Task.sleep(for: .seconds(2))
+        await pictures("1-before")
+        setenv("TZ", zone, 1)
+        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        try? await Task.sleep(for: .seconds(4))
+        await pictures("2-away")
+        unsetenv("TZ")
+        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        try? await Task.sleep(for: .seconds(4))
+        await pictures("3-home")
+        NSLog("%@ pictureMove done", diag)
+    }
+
+    private static func pictures(_ step: String) async {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let window = scenes.flatMap(\.windows).filter({ !$0.isHidden }).max(by: { $0.bounds.height < $1.bounds.height }) else {
+            NSLog("%@ pictures failed: no window", diag)
+            return
+        }
+        NSLog("%@ pictures step=%@ zone=%@ window=%@ scene=%d", diag, step, TimeZone.autoupdatingCurrent.identifier,
+              NSCoder.string(for: window.bounds), window.windowScene?.activationState.rawValue ?? -9)
+        picture(of: window, name: step + "-as-it-is")
+        // Then the rest of the page, for an event that is out of sight.
+        guard let scroll = scrollViews(in: window).max(by: { $0.bounds.height * $0.bounds.width < $1.bounds.height * $1.bounds.width }) else { return }
+        let start = scroll.contentOffset
+        let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+        var y = -scroll.adjustedContentInset.top
+        var part = 1
+        while part < 6 {
+            scroll.contentOffset.y = min(y, max(end, -scroll.adjustedContentInset.top))
+            try? await Task.sleep(for: .milliseconds(600))
+            picture(of: window, name: "\(step)-part\(part)")
+            guard y < end else { break }
+            y += scroll.bounds.height * 0.8
+            part += 1
+        }
+        scroll.contentOffset = start
+        try? await Task.sleep(for: .milliseconds(600))
+    }
+
+    private static func scrollViews(in view: UIView) -> [UIScrollView] {
+        view.subviews.flatMap { ([$0 as? UIScrollView].compactMap { $0 }) + scrollViews(in: $0) }
+    }
+
+    /// Two ways, as another macOS user's window may not reach the screen at all.
+    private static func picture(of window: UIWindow, name: String) {
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        let screen = renderer.pngData { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let layers = renderer.pngData { window.layer.render(in: $0.cgContext) }
+        for (kind, data) in [("screen", screen), ("layers", layers)] {
+            FileHandle.standardOutput.write(Data("\nSHARECALPICTURE \(name)-\(kind) \(data.base64EncodedString())\n".utf8))
         }
     }
 

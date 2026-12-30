@@ -128,7 +128,13 @@ struct RootView: View {
             }
             // The default is one value that follows the system, equal to itself before and after
             // the phone changes zones, so no view would draw its times anew.
-            .environment(\.timeZone, TimeZone(identifier: seenSystemZoneIdentifier) ?? .autoupdatingCurrent)
+            .environment(\.timeZone, shownZone)
+    }
+
+    /// Scratch branch only: `-ShareCalWithoutZoneFix` puts back what SwiftUI does by default.
+    private var shownZone: TimeZone {
+        if ProcessInfo.processInfo.arguments.contains("-ShareCalWithoutZoneFix") { return .autoupdatingCurrent }
+        return TimeZone(identifier: seenSystemZoneIdentifier) ?? .autoupdatingCurrent
     }
 
     private var rootContent: some View {

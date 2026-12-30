@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum ShareCalLaunchDiagnosticPolicy {
@@ -150,6 +151,48 @@ enum ShareCalLaunchDiagnosticPolicy {
         /// The partner has no such calendars, only what I share.
         case probePartner = "probe-partner"
     }
+    /// With `-ShareCalAddEventComment`: only the event in the calendar of this title, for one
+    /// invitation that is in two calendars.
+    static let eventCommentCalendarArgument = "-ShareCalEventCommentCalendar"
+    /// `-ShareCalCopies <run> <action> [<event> [<calendar> [<new name>]]]`: events in the
+    /// throwaway calendars "OurDays Smoke Copy <calendar>", titled "<run> <event>"
+    /// (`Scripts/event-records-smoke.sh`). Every action ends with a sync and one line about
+    /// every event of the run: what the calendars, my zone and this device's store hold.
+    /// "_" stands for an event or a calendar the action has no use for.
+    static let copiesArgument = "-ShareCalCopies"
+    /// First wait until this device's calendars are as the `state=[...]` of another one says.
+    static let copiesAwaitArgument = "-ShareCalCopiesAwait"
+    enum CopiesAction: String {
+        /// One invitation (one UID) in the calendars Home and Work, both checked.
+        case seed
+        /// An event with a UID of its own in the calendar, which is made and checked.
+        case create
+        case createSeries = "create-series"
+        case check
+        case uncheck
+        case rename
+        /// One hour later, at another place.
+        case move
+        case delete
+        /// The deleted event again, with the UID and the times of its copy in another calendar.
+        case recreate
+        /// "What my partner can see", in Settings: nothing, or everything.
+        case hide
+        case show
+        case probe
+        case remove
+    }
+    struct Copies: Equatable {
+        let run: String
+        let action: CopiesAction
+        var event = ""
+        var calendar = ""
+        var newName = ""
+        var awaitedState: String?
+
+        var eventTitle: String { "\(run) \(event)" }
+    }
+    static let copiesCalendarPrefix = "OurDays Smoke Copy "
     /// EventKit gives every event an app saves its own UID, so no script can put one
     /// invitation in two calendars. DEBUG builds read the UID from a line of the notes
     /// instead where a smoke event has one; everything after that is the real thing.
@@ -400,6 +443,37 @@ enum ShareCalLaunchDiagnosticPolicy {
         guard let index = arguments.firstIndex(of: twinsArgument), arguments.indices.contains(index + 2),
               let action = TwinsAction(rawValue: arguments[index + 1]) else { return nil }
         return (action, arguments[index + 2])
+    }
+
+    static func eventCommentCalendarTitle(arguments: [String]) -> String? {
+        value(after: eventCommentCalendarArgument, arguments: arguments)
+    }
+
+    static func copies(arguments: [String]) -> Copies? {
+        guard let index = arguments.firstIndex(of: copiesArgument) else { return nil }
+        let values = arguments[(index + 1)...].prefix { !$0.hasPrefix("-") }.map { $0 }
+        guard values.count >= 2, let action = CopiesAction(rawValue: values[1]) else { return nil }
+        return Copies(
+            run: values[0], action: action,
+            event: values.count > 2 ? values[2] : "",
+            calendar: values.count > 3 ? values[3] : "",
+            newName: values.count > 4 ? values[4] : "",
+            awaitedState: value(after: copiesAwaitArgument, arguments: arguments)
+        )
+    }
+
+    /// Short enough to compare by eye, and says which rule made the name.
+    static func shortRecordName(_ name: String) -> String {
+        let kind = ["e1", "l1", "h1", "mac"].first { name.hasPrefix("\($0):") } ?? "old"
+        let hash = SHA256.hash(data: Data(name.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return "\(kind)-\(hash)"
+    }
+
+    /// "Home.trip" for the event "<run> trip" in the calendar "OurDays Smoke Copy Home".
+    static func copyLabel(calendarTitle: String, eventTitle: String, run: String) -> String {
+        let calendar = calendarTitle.hasPrefix(copiesCalendarPrefix)
+            ? String(calendarTitle.dropFirst(copiesCalendarPrefix.count)) : calendarTitle
+        return "\(calendar).\(eventTitle.dropFirst(run.count + 1))"
     }
 
     static func smokeUID(inNotes notes: String?) -> String? {

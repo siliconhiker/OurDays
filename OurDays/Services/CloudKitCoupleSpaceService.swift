@@ -1896,6 +1896,20 @@ final class CloudKitCoupleSpaceService {
             .sorted()
     }
 
+    /// Test-harness only (`-ShareCalCopies`): the same for every event of one run, by the
+    /// record's short name.
+    func ownEventRecordsForProbe(run: String) async throws -> [String] {
+        try await fetchRecords(recordType: EventMirrorRecordMapper.recordType, in: zoneID, database: privateDatabase)
+            .filter {
+                ($0[EventMirrorRecordMapper.Key.title] as? String)?.hasPrefix("\(run) ") == true
+                    && $0[EventMirrorRecordMapper.Key.deletedAt] as? Date == nil
+            }
+            .map {
+                "\(ShareCalLaunchDiagnosticPolicy.shortRecordName($0.recordID.recordName))#\($0.recordChangeTag ?? "none")"
+            }
+            .sorted()
+    }
+
     /// Test-harness only (`-ShareCalPurgeSmokeTestData`): deletes EVERY comment and
     /// invitation / history-access-request record from my private zone, so a smoke run on
     /// the reused test accounts starts without the threads of earlier runs. Event mirrors

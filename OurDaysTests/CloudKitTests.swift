@@ -1523,6 +1523,34 @@ final class ShareCalLaunchDiagnosticPolicyTests: XCTestCase {
         XCTAssertNil(ShareCalLaunchDiagnosticPolicy.acceptShareURL(arguments: ["ShareCal"]))
     }
 
+    func testReadsCopiesArguments() {
+        XCTAssertEqual(
+            ShareCalLaunchDiagnosticPolicy.copies(arguments: [
+                "ShareCal", "-ShareCalCopies", "Copies 00042", "rename", "_", "Home", "House",
+                "-ShareCalCopiesAwait", "Home{old@1~Smoke Location}"
+            ]),
+            .init(
+                run: "Copies 00042", action: .rename, event: "_", calendar: "Home", newName: "House",
+                awaitedState: "Home{old@1~Smoke Location}"
+            )
+        )
+        XCTAssertEqual(
+            ShareCalLaunchDiagnosticPolicy.copies(arguments: ["ShareCal", "-ShareCalCopies", "Copies 00042", "probe"]),
+            .init(run: "Copies 00042", action: .probe)
+        )
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.copies(arguments: ["ShareCal", "-ShareCalCopies", "Copies 00042", "fly"]))
+        XCTAssertNil(ShareCalLaunchDiagnosticPolicy.copies(arguments: ["ShareCal", "-ShareCalCopies"]))
+        XCTAssertEqual(
+            ShareCalLaunchDiagnosticPolicy.copyLabel(
+                calendarTitle: "OurDays Smoke Copy Home", eventTitle: "Copies 00042 old", run: "Copies 00042"
+            ),
+            "Home.old"
+        )
+        XCTAssertTrue(ShareCalLaunchDiagnosticPolicy.shortRecordName("e1:abc").hasPrefix("e1-"))
+        XCTAssertTrue(ShareCalLaunchDiagnosticPolicy.shortRecordName("mac:cal:event:1").hasPrefix("mac-"))
+        XCTAssertTrue(ShareCalLaunchDiagnosticPolicy.shortRecordName("cal:event:1").hasPrefix("old-"))
+    }
+
     func testBuildsSeedCalendarDraftFromISODateArguments() throws {
         let draft = ShareCalLaunchDiagnosticPolicy.seedCalendarEventDraft(
             arguments: [

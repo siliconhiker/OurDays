@@ -54,7 +54,7 @@ launch_app() { # launch_app <udid> <console-log-name> [args...]
   [ "$udid" = "$PARTNER_UDID" ] && profile_name="SmokePartner"
   local seed_args=(-ShareCalSeedProfileName "$profile_name")
   [ "${SMOKE_FRESH_INSTALL:-0}" = "1" ] && seed_args=()
-  if [ "$udid" = "mac" ]; then   # same-account-smoke.sh: the owner's Mac
+  if [ "$udid" = "mac" ]; then   # smoke-mac.sh: the owner's Mac
     launch_mac_app "$logname" "$@"
     return
   fi

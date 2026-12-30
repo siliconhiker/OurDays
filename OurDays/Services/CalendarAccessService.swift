@@ -333,16 +333,27 @@ final class CalendarAccessService {
     private func addSmokeCalendar(
         eventTitle: String, color: UIColor, notes: String, now: Date
     ) throws -> CalendarDescriptor {
+        let calendar = try newSmokeCalendar(titled: ShareCalLaunchDiagnosticPolicy.smokeCalendarTitle, color: color)
+        try addSmokeEvent(titled: eventTitle, notes: notes, to: calendar, now: now)
+        return descriptor(from: calendar)
+    }
+
+    private func newSmokeCalendar(titled title: String, color: UIColor) throws -> EKCalendar {
         guard let source = writableCalendarSource() else {
             throw CalendarAccessError.noWritableCalendarSource
         }
         let calendar = EKCalendar(for: .event, eventStore: eventStore)
-        calendar.title = ShareCalLaunchDiagnosticPolicy.smokeCalendarTitle
+        calendar.title = title
         calendar.cgColor = color.cgColor
         calendar.source = source
         try eventStore.saveCalendar(calendar, commit: true)
+        return calendar
+    }
 
-        let draft = ShareCalSmokeTestEventPolicy.draft(now: now, title: eventTitle)
+    private func addSmokeEvent(
+        titled title: String, notes: String, to calendar: EKCalendar, now: Date, dailyOccurrences: Int = 1
+    ) throws {
+        let draft = ShareCalSmokeTestEventPolicy.draft(now: now, title: title)
         let event = EKEvent(eventStore: eventStore)
         event.title = draft.title
         event.startDate = draft.startDate
@@ -350,8 +361,142 @@ final class CalendarAccessService {
         event.location = ShareCalLaunchDiagnosticPolicy.smokeCalendarEventLocation
         event.notes = notes
         event.calendar = calendar
-        try eventStore.save(event, span: .thisEvent, commit: true)
-        return descriptor(from: calendar)
+        if dailyOccurrences > 1 {
+            event.addRecurrenceRule(EKRecurrenceRule(
+                recurrenceWith: .daily, interval: 1, end: EKRecurrenceEnd(occurrenceCount: dailyOccurrences)
+            ))
+        }
+        try eventStore.save(event, span: .futureEvents, commit: true)
+    }
+
+    // MARK: `-ShareCalCopies`
+
+    private func copiesCalendars() -> [EKCalendar] {
+        eventStore.calendars(for: .event)
+            .filter {
+                $0.title.hasPrefix(ShareCalLaunchDiagnosticPolicy.copiesCalendarPrefix) && $0.allowsContentModifications
+            }
+            .sorted { $0.title < $1.title }
+    }
+
+    private func copiesEvents(in calendar: EKCalendar, where matches: (String) -> Bool) -> [EKEvent] {
+        let predicate = eventStore.predicateForEvents(
+            withStart: .now.addingTimeInterval(-2 * 24 * 60 * 60),
+            end: .now.addingTimeInterval(7 * 24 * 60 * 60),
+            calendars: [calendar]
+        )
+        return eventStore.events(matching: predicate)
+            .filter { matches($0.title ?? "") }
+            .sorted { ($0.title ?? "", $0.startDate as Date) < ($1.title ?? "", $1.startDate as Date) }
+    }
+
+    /// Every calendar of the run and what is in it, the same text on every device that has
+    /// caught up: `Home{trip@1798620000~Smoke Location},Work{}`.
+    func copiesState(run: String) -> String {
+        let calendars = copiesCalendars()
+        guard !calendars.isEmpty else { return "none" }
+        return calendars.map { calendar in
+            let events = copiesEvents(in: calendar) { $0.hasPrefix("\(run) ") }.map { event in
+                let start = Int(event.startDate.timeIntervalSince1970.rounded())
+                return "\((event.title ?? "").dropFirst(run.count + 1))@\(start)~\(event.location ?? "")"
+            }
+            let name = calendar.title.dropFirst(ShareCalLaunchDiagnosticPolicy.copiesCalendarPrefix.count)
+            return "\(name){\(events.joined(separator: ";"))}"
+        }.joined(separator: ",")
+    }
+
+    func waitForCopies(run: String, state: String, timeout: TimeInterval) async -> Bool {
+        let deadline = Date.now.addingTimeInterval(timeout)
+        while true {
+            eventStore.refreshSourcesIfNecessary()
+            if copiesState(run: run) == state { return true }
+            guard Date.now < deadline else { return false }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    enum CopiesError: Error { case missing(String) }
+
+    func copiesCalendarID(named name: String) throws -> String {
+        try copiesCalendar(named: name).calendarIdentifier
+    }
+
+    /// The IDs of all calendars of the run that are checked in `selection`, by name.
+    func copiesCalendarNames(in selection: Set<String>) -> [String] {
+        copiesCalendars().filter { selection.contains($0.calendarIdentifier) }
+            .map { String($0.title.dropFirst(ShareCalLaunchDiagnosticPolicy.copiesCalendarPrefix.count)) }
+    }
+
+    /// Changes this device's calendars. Returns the ones to check.
+    func changeCopies(_ copies: ShareCalLaunchDiagnosticPolicy.Copies, now: Date = .now) throws -> [String] {
+        let title = copies.eventTitle
+        // iCloud Calendar keeps whole seconds, and every device must read the same times.
+        let now = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / 60).rounded(.down) * 60)
+        switch copies.action {
+        case .seed:
+            let notes = ShareCalLaunchDiagnosticPolicy.smokeUIDPrefix + UUID().uuidString
+            return try ["Home", "Work"].map { name in
+                let calendar = try findOrMakeCopiesCalendar(named: name)
+                try addSmokeEvent(titled: title, notes: notes, to: calendar, now: now)
+                return calendar.calendarIdentifier
+            }
+        case .create, .createSeries:
+            let calendar = try findOrMakeCopiesCalendar(named: copies.calendar)
+            try addSmokeEvent(
+                titled: title, notes: ShareCalLaunchDiagnosticPolicy.smokeCalendarEventNotes, to: calendar, now: now,
+                dailyOccurrences: copies.action == .createSeries ? 5 : 1
+            )
+            return [calendar.calendarIdentifier]
+        case .rename:
+            let calendar = try copiesCalendar(named: copies.calendar)
+            calendar.title = ShareCalLaunchDiagnosticPolicy.copiesCalendarPrefix + copies.newName
+            try eventStore.saveCalendar(calendar, commit: true)
+        case .move:
+            let event = try copiesEvent(titled: title, in: copiesCalendar(named: copies.calendar))
+            event.startDate = event.startDate.addingTimeInterval(60 * 60)
+            event.endDate = event.endDate.addingTimeInterval(60 * 60)
+            event.location = "Another Place"
+            try eventStore.save(event, span: .thisEvent, commit: true)
+        case .delete:
+            let event = try copiesEvent(titled: title, in: copiesCalendar(named: copies.calendar))
+            try eventStore.remove(event, span: .thisEvent, commit: true)
+        case .recreate:
+            let target = try copiesCalendar(named: copies.calendar)
+            guard let copy = copiesCalendars().filter({ $0.calendarIdentifier != target.calendarIdentifier })
+                .flatMap({ copiesEvents(in: $0) { $0 == title } }).first else { throw CopiesError.missing(title) }
+            let event = EKEvent(eventStore: eventStore)
+            event.title = copy.title
+            event.startDate = copy.startDate
+            event.endDate = copy.endDate
+            event.location = copy.location
+            event.notes = copy.notes
+            event.calendar = target
+            try eventStore.save(event, span: .thisEvent, commit: true)
+        case .remove:
+            for calendar in copiesCalendars() { try eventStore.removeCalendar(calendar, commit: true) }
+        case .check, .uncheck, .hide, .show, .probe:
+            break
+        }
+        return []
+    }
+
+    private func copiesCalendar(named name: String) throws -> EKCalendar {
+        let title = ShareCalLaunchDiagnosticPolicy.copiesCalendarPrefix + name
+        guard let calendar = copiesCalendars().first(where: { $0.title == title }) else { throw CopiesError.missing(title) }
+        return calendar
+    }
+
+    private func findOrMakeCopiesCalendar(named name: String) throws -> EKCalendar {
+        if let calendar = try? copiesCalendar(named: name) { return calendar }
+        return try newSmokeCalendar(
+            titled: ShareCalLaunchDiagnosticPolicy.copiesCalendarPrefix + name,
+            color: name == "Work" ? .systemOrange : .systemTeal
+        )
+    }
+
+    private func copiesEvent(titled title: String, in calendar: EKCalendar) throws -> EKEvent {
+        guard let event = copiesEvents(in: calendar, where: { $0 == title }).first else { throw CopiesError.missing(title) }
+        return event
     }
 
     /// Test-harness only: only calendars with the throwaway title go. Returns how many.

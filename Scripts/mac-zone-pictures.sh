@@ -22,6 +22,7 @@ launch_mac_app() { # launch_mac_app <console-log-name> [args...]
   mv "$MAC_SHARED/inbox/request.new" "$MAC_SHARED/inbox/request"
 }
 
+build_smoke_app "${1:-}"
 if [ "${1:-}" != "--skip-build" ]; then
   log "Building the Mac app (Debug, Development CloudKit)..."
   xcodebuild -project "$ROOT_DIR/OurDays.xcodeproj" -scheme OurDays \
@@ -34,6 +35,10 @@ fi
 OWNER_ID=$(read_default "$OWNER_UDID" currentMemberID)
 [ "$OWNER_ID" != "(none)" ] && [ "$(read_default "$PARTNER_UDID" partnerShareOwnerID)" = "$OWNER_ID" ] \
   || fail "Owner and Partner are not paired; run Scripts/dev-pairing-smoke.sh first"
+for udid in "$OWNER_UDID" "$PARTNER_UDID"; do
+  xcrun simctl install "$udid" "$APP_PATH"
+  xcrun simctl privacy "$udid" grant calendar "$BUNDLE_ID" 2>/dev/null || true
+done
 mkdir -p "$MAC_SHARED/inbox" "$MAC_SHARED/outbox"
 chmod 755 "$MAC_SHARED" "$MAC_SHARED/inbox"
 chmod 1777 "$MAC_SHARED/outbox"

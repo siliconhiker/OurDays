@@ -53,7 +53,7 @@ copies() { # copies <device> <step> <action> [event] [calendar] [new name]: sets
   [ "$device" = "$PARTNER_UDID" ] || [ -z "$STATE" ] || args+=(-ShareCalCopiesAwait "$STATE")
   for attempt in 1 2 3; do
     launch_app "$device" "$(log_name "$device" "$step-try$attempt")" "${args[@]}"
-    if LINE="$(wait_for_console "$CONSOLE_LOG" "ShareCalDiag copies action=" $DIAG_TIMEOUT "$step: $(label "$device") does $*" | tail -1 | tr -d '\r')"; then
+    if LINE="$(wait_for_console "$CONSOLE_LOG" "ShareCalDiag copies action=.* opened=\[[^]]*\]" $DIAG_TIMEOUT "$step: $(label "$device") does $*" | tail -1 | tr -d '\r')"; then
       return 0
     fi
     # Only a sync that failed is worth another try; the change itself is made by then.

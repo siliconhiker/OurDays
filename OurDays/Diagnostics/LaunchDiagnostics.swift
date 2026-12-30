@@ -262,6 +262,7 @@ enum ShareCalLaunchDiagnostics {
                 body: body,
                 title: ShareCalLaunchDiagnosticPolicy.eventCommentTitle(arguments: arguments),
                 occurrence: ShareCalLaunchDiagnosticPolicy.eventCommentOccurrence(arguments: arguments),
+                calendarTitle: ShareCalLaunchDiagnosticPolicy.eventCommentCalendarTitle(arguments: arguments),
                 services: services, settings: settings, modelContext: modelContext
             )
         }
@@ -309,6 +310,9 @@ enum ShareCalLaunchDiagnostics {
             await runTwins(
                 twins.action, title: twins.title, services: services, settings: settings, modelContext: modelContext
             )
+        }
+        if let copies = ShareCalLaunchDiagnosticPolicy.copies(arguments: arguments) {
+            await runCopies(copies, services: services, settings: settings, modelContext: modelContext)
         }
         if let key = ShareCalLaunchDiagnosticPolicy.probeEventRecordKey(arguments: arguments) {
             await probeEventRecord(key: key, services: services, settings: settings, modelContext: modelContext)
@@ -472,6 +476,93 @@ enum ShareCalLaunchDiagnostics {
             NSLog("%@ twins failed: %@", diag, String(describing: error))
         }
     }
+
+    private static func runCopies(
+        _ copies: ShareCalLaunchDiagnosticPolicy.Copies,
+        services: AppServices, settings: SettingsStore, modelContext: ModelContext
+    ) async {
+        let access = services.calendarAccess
+        let run = copies.run
+        do {
+            if let state = copies.awaitedState, await !access.waitForCopies(
+                run: run, state: state, timeout: ShareCalLaunchDiagnosticPolicy.calendarArrivalTimeout
+            ) {
+                NSLog("%@ copies failed: iCloud Calendar left [%@] here, not [%@]", diag, access.copiesState(run: run), state)
+                return
+            }
+            let syncsLater = [.checkLater, .uncheckLater].contains(copies.action)
+            // The launch's own sync must not come after the switch has moved.
+            if syncsLater { try? await Task.sleep(for: .seconds(4)) }
+            while settings.syncPhase == .syncing { try? await Task.sleep(for: .milliseconds(200)) }
+            for id in try access.changeCopies(copies) { settings.toggleCalendarSelection(id, isSelected: true) }
+            switch copies.action {
+            case .check, .uncheck, .checkLater, .uncheckLater:
+                for name in copies.calendar.split(separator: ",") {
+                    let id = try access.copiesCalendarID(named: String(name))
+                    settings.toggleCalendarSelection(id, isSelected: [.check, .checkLater].contains(copies.action))
+                }
+            case .hide: settings.defaultVisibility = .hidden
+            case .show: settings.defaultVisibility = .fullDetails
+            default: break
+            }
+            if !syncsLater {
+                await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
+            }
+            guard settings.syncPhase != .failed else {
+                NSLog("%@ copies failed: %@", diag, settings.lastSyncError ?? "sync failed")
+                return
+            }
+
+            let records = try await services.cloudKit.ownEventRecordsForProbe(run: run)
+            let persisted = try modelContext.fetch(FetchDescriptor<EventMirror>())
+            let comments = try modelContext.fetch(FetchDescriptor<EventComment>()).filter { $0.deletedAt == nil }
+            func entry(_ mirror: EventMirror, record: String) -> String {
+                let label = ShareCalLaunchDiagnosticPolicy.copyLabel(
+                    calendarTitle: mirror.sourceCalendarTitle, colorHex: mirror.calendarColorHex,
+                    eventTitle: mirror.title, run: run
+                )
+                let thread = comments.filter { $0.eventMirrorID == record }.map(\.body).sorted().joined(separator: "&")
+                return "\(label)@\(Int(mirror.startDate.timeIntervalSince1970.rounded()));"
+                    + "\(ShareCalLaunchDiagnosticPolicy.shortRecordName(record));\(thread)"
+            }
+            // What the store holds, then what a tap in my own calendar opens, with the thread.
+            let stored = persisted
+                .filter {
+                    $0.deletedAt == nil && $0.title.hasPrefix("\(run) ")
+                        && !$0.id.hasPrefix(CalendarDisplayMirrorPolicy.transientIDPrefix)
+                }
+                .map { entry($0, record: EventCommentAnchorPolicy.anchor(forMirror: $0).key) }.sorted()
+            let opened = ownDisplayMirrors(
+                persisted: persisted, services: services, settings: settings, modelContext: modelContext,
+                where: { $0.hasPrefix("\(run) ") }
+            ).map { entry($0, record: $0.mirrorKey) }.sorted()
+            // "here": the calendar ID in the record is this device's, so it wrote the record last.
+            let calendarsHere = Set(access.calendars().map(\.id))
+            var watched: [String] = []
+            if !copies.watchedRecords.isEmpty {
+                for mirror in try await services.cloudKit.fetchOwnEventMirrors(currentMemberID: settings.currentMemberID) {
+                    let name = ShareCalLaunchDiagnosticPolicy.shortRecordName(mirror.mirrorKey)
+                    guard copies.watchedRecords.contains(name) else { continue }
+                    let fate = mirror.deletedAt == nil ? "live" : (mirror.visibility == .hidden ? "withdrawn" : "deleted")
+                    watched.append("\(name);\(fate);\(calendarsHere.contains(mirror.sourceCalendarID) ? "here" : "there")")
+                }
+                watched.sort()
+            }
+            NSLog(
+                "%@ copies action=%@ names=%@ visibility=%@ checked=[%@] watched=[%@] state=[%@] records=[%@] stored=[%@] opened=[%@]",
+                diag, copies.action.rawValue, recordNaming, settings.defaultVisibility.rawValue,
+                access.copiesCalendarNames(in: settings.selectedCalendarIDs).joined(separator: ","),
+                watched.joined(separator: "|"),
+                access.copiesState(run: run), records.joined(separator: "|"),
+                stored.joined(separator: "|"), opened.joined(separator: "|")
+            )
+        } catch {
+            NSLog("%@ copies failed: %@", diag, String(describing: error))
+        }
+    }
+
+    /// So a script can tell that a device really runs the version it was updated to.
+    private static let recordNaming = "opaque"
 
     /// Syncs, then reads the record back from the cloud (my own zone, else the partner's
     /// shared one) and from this device's store.
@@ -869,6 +960,51 @@ enum ShareCalLaunchDiagnostics {
         NSLog("%@ jointComments count=%d bodies=[%@]", diag, comments.count, bodies)
     }
 
+    private static func isInCalendar(_ mirror: EventMirror, titled title: String?) -> Bool {
+        ShareCalLaunchDiagnosticPolicy.copiesCalendarName(
+            title: mirror.sourceCalendarTitle, colorHex: mirror.calendarColorHex
+        ) == title
+    }
+
+    /// My own events the way `CalendarTabView` shows them: read from EventKit, each under the
+    /// name of its record, uploaded or not.
+    private static func ownDisplayMirrors(
+        persisted: [EventMirror], services: AppServices, settings: SettingsStore, modelContext: ModelContext,
+        where matches: (String) -> Bool
+    ) -> [EventMirror] {
+        let selectedCalendarIDs = settings.selectedCalendarIDs
+        let ownEvents = services.calendarAccess.authorizedEvents(
+            from: .now.addingTimeInterval(-7 * 86_400),
+            to: .now.addingTimeInterval(7 * 86_400)
+        ).filter { selectedCalendarIDs.contains($0.calendarIdentifier) && matches($0.title) }
+        let liveShadows = (try? modelContext.fetch(
+            FetchDescriptor<LocalEventShadow>(predicate: #Predicate { $0.isTombstone == false })
+        )) ?? []
+        let persistedOwn = persisted.filter { $0.ownerMemberID == settings.currentMemberID }
+        let defaultRecordNames = EventMirrorKeyPolicy.defaultRecordNames(
+            for: ownEvents,
+            ownerMemberID: settings.currentMemberID,
+            existingShadows: liveShadows
+        )
+        return OwnEventTwinPolicy.adoptingPersistedKeys(
+            CalendarDisplayMirrorPolicy.displayMirrors(
+                from: ownEvents,
+                ownerMemberID: settings.currentMemberID,
+                keptKeys: EventMirrorKeyPolicy.keptKeysForRescheduledEvents(
+                    ownEvents,
+                    existingShadows: liveShadows,
+                    existingMirrors: persistedOwn.filter {
+                        !$0.id.hasPrefix(CalendarDisplayMirrorPolicy.transientIDPrefix)
+                    },
+                    defaultRecordNames: defaultRecordNames,
+                    matchesMovedSeries: false
+                ),
+                defaultRecordNames: defaultRecordNames
+            ),
+            persistedOwn: persistedOwn
+        )
+    }
+
     /// Either side: comment on the event with the given title. On the owner the event is
     /// found in EventKit and opened exactly like the calendar does — as a transient display
     /// mirror run through `EventDetailCommentPolicy` — so the comment is keyed by the mirrorKey
@@ -877,44 +1013,16 @@ enum ShareCalLaunchDiagnostics {
     /// is used and the write routes into the owner's shared zone. A sync follows the upload so
     /// an unsynced own mirror lands too and the partner can find the event.
     private static func addEventComment(
-        body: String, title: String, occurrence: Int?,
+        body: String, title: String, occurrence: Int?, calendarTitle: String?,
         services: AppServices, settings: SettingsStore, modelContext: ModelContext
     ) async {
         let persisted = (try? modelContext.fetch(FetchDescriptor<EventMirror>())) ?? []
-        let selectedCalendarIDs = settings.selectedCalendarIDs
         let now = Date.now
-        let ownEvents = services.calendarAccess.authorizedEvents(
-            from: now.addingTimeInterval(-7 * 86_400),
-            to: now.addingTimeInterval(7 * 86_400)
-        ).filter { selectedCalendarIDs.contains($0.calendarIdentifier) && $0.title == title }
-        let liveShadows = (try? modelContext.fetch(
-            FetchDescriptor<LocalEventShadow>(predicate: #Predicate { $0.isTombstone == false })
-        )) ?? []
-        let persistedOwn = persisted.filter {
-            $0.ownerMemberID == settings.currentMemberID
-                && !$0.id.hasPrefix(CalendarDisplayMirrorPolicy.transientIDPrefix)
-        }
-        let defaultRecordNames = EventMirrorKeyPolicy.defaultRecordNames(
-            for: ownEvents,
-            ownerMemberID: settings.currentMemberID,
-            existingShadows: liveShadows
-        )
         let displayMirrors = pick(
-            OwnEventTwinPolicy.adoptingPersistedKeys(
-                CalendarDisplayMirrorPolicy.displayMirrors(
-                    from: ownEvents,
-                    ownerMemberID: settings.currentMemberID,
-                    keptKeys: EventMirrorKeyPolicy.keptKeysForRescheduledEvents(
-                        ownEvents,
-                        existingShadows: liveShadows,
-                        existingMirrors: persistedOwn,
-                        defaultRecordNames: defaultRecordNames,
-                        matchesMovedSeries: false
-                    ),
-                    defaultRecordNames: defaultRecordNames
-                ),
-                persistedOwn: persistedOwn
-            ),
+            ownDisplayMirrors(
+                persisted: persisted, services: services, settings: settings, modelContext: modelContext,
+                where: { $0 == title }
+            ).filter { calendarTitle == nil || isInCalendar($0, titled: calendarTitle) },
             occurrence: occurrence
         )
 
@@ -937,6 +1045,7 @@ enum ShareCalLaunchDiagnostics {
         } else if let mirror = pick(
             persisted.filter {
                 $0.deletedAt == nil && $0.title == title && !$0.id.hasPrefix(CalendarDisplayMirrorPolicy.transientIDPrefix)
+                    && (calendarTitle == nil || isInCalendar($0, titled: calendarTitle))
             },
             occurrence: occurrence
         ).first {

@@ -107,7 +107,7 @@ enum CalendarDateNavigationPolicy {
     }
 
     /// The day of the month as a bare number, "27". `.dateTime.day()` is the day as the language
-    /// writes it, "27日" in Chinese, which a narrow date cell cuts to "2…".
+    /// writes it, "27日" in Chinese, which a narrow date cell cuts to "2…" or breaks in two lines.
     static func dayText(for date: Date, calendar: Calendar = .current) -> String {
         String(calendar.component(.day, from: date))
     }

@@ -6,14 +6,15 @@
 # stay deleted (pairing-sync-integrity decision 0026).
 #
 # Two pairs of calendars go through it at once, so that the one coming back is the copy with
-# the first record name (e1:) in one pair and the copy with the second (l1:) in the other. In
-# each round another device writes the withdrawn records last, and it is the other one that
-# syncs first after the calendars are checked again.
+# the first record name (e1:) in one pair and the copy with the second (l1:) in the other. The
+# rounds differ in which device wrote the withdrawn records and which one syncs first after
+# the calendars are checked again.
 #
 # Prerequisites: the same as same-account-smoke.sh. A wrong result is written down and the
 # run goes on; all of them are listed at the end.
 # Usage: Scripts/same-title-smoke.sh [--skip-build]
-#   ROUNDS="phone mac"   which device writes the withdrawn records in each round
+#   ROUNDS="phone mac same"   phone: the iPhone writes them, the Mac is first; mac: the other
+#                             way round; same: the iPhone writes them and is first
 set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/smoke-common.sh"
@@ -47,14 +48,16 @@ move_switch() { # move_switch <step> <check-later|uncheck-later> <calendars>: on
   done
 }
 
-round() { # round <name> <device that writes the withdrawn records> <the other one>
-  local step="$1" writer="$2" other="$3" event1="$1-h" event2="$1-w" back1 back2 gone1 gone2 all where
+round() { # round <name> <device that writes the withdrawn records> <first after checking again>
+  local step="$1" writer="$2" first="$3" event1="$1-h" event2="$1-w" reader="$MAC" back1 back2 gone1 gone2 all where
+  [ "$writer" != "$MAC" ] || reader="$OWNER_UDID"
   log "$step: one invitation in Home and Home+, another in Work and Work+; $(label "$writer") will withdraw..."
   WATCH=""
-  act "$OWNER_UDID" "$step-seed1" seed "$event1" Home Home+
-  act "$OWNER_UDID" "$step-seed2" seed "$event2" Work Work+
+  # Without a reference to its calendar only the device that wrote a record withdraws it.
+  act "$writer" "$step-seed1" seed "$event1" Home Home+
+  act "$writer" "$step-seed2" seed "$event2" Work Work+
   # No reference names one of two calendars with the same title, so each device is told.
-  act "$MAC" "$step-check" check _ "Home,Home+,Work,Work+"
+  act "$reader" "$step-check" check _ "Home,Home+,Work,Work+"
   copies "$PARTNER_UDID" "$step-import" probe
   comment "$OWNER_UDID" "$step-c1" "$event1" Home "Home-$event1-$RANDOM"
   comment "$PARTNER_UDID" "$step-c2" "$event1" Home+ "Home+-$event1-$RANDOM"
@@ -88,7 +91,7 @@ $EXPECTED"
   [ "$where" = "here " ] || log "Note: $step: $(label "$writer") should have written both withdrawn records last, but: $(part watched)"
 
   move_switch "$step-on" check-later "$back1,$back2"
-  copies "$other" "$step-on-first" probe
+  copies "$first" "$step-on-first" probe
   EXPECTED="$(printf '%s\n%s\n' "$(echo "$all" | grep -F "$back1.$event1@")" "$(echo "$all" | grep -F "$back2.$event2@")" | LC_ALL=C sort)"
   settle "$step-on"
   copies "$OWNER_UDID" "$step-after" probe
@@ -124,11 +127,12 @@ done
 act "$OWNER_UDID" "leftovers" remove      # a run that stopped halfway leaves its calendars
 
 # ---------- 1. The rounds ----------
-for name in ${ROUNDS:-phone mac}; do
+for name in ${ROUNDS:-phone mac same}; do
   case "$name" in
     phone) round phone "$OWNER_UDID" "$MAC" ;;
     mac) round mac "$MAC" "$OWNER_UDID" ;;
-    *) fail "ROUNDS knows phone and mac, not $name" ;;
+    same) round same "$OWNER_UDID" "$OWNER_UDID" ;;
+    *) fail "ROUNDS knows phone, mac and same, not $name" ;;
   esac
 done
 
@@ -136,6 +140,7 @@ done
 log "Removing the throwaway calendars..."
 WATCH=""
 act "$OWNER_UDID" "cleanup" remove
+STATE=""      # the empty calendars may stay on the Mac for more than ten minutes
 EXPECTED=""
 settle "cleanup"
 for udid in "$OWNER_UDID" "$PARTNER_UDID"; do xcrun simctl terminate "$udid" "$BUNDLE_ID" 2>/dev/null || true; done

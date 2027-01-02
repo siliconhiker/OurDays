@@ -379,6 +379,10 @@ struct SyncCoordinator {
                 keptKeys: localKeptKeys,
                 confirmedKeys: confirmedLiveKeys,
                 confirmedTombstoneKeys: confirmedTombstoneKeys,
+                shadowCalendarIDs: Dictionary(
+                    existingShadows.map { ($0.id, $0.calendarIdentifier) },
+                    uniquingKeysWith: { first, _ in first }
+                ),
                 cloudOwnMirrors: cloudOwnMirrors ?? [],
                 cloudCoversWholeZone: cloudOwnMirrors != nil,
                 ownCalendarIDs: ownCalendarIDs,

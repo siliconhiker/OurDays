@@ -65,53 +65,90 @@ final class SimulatorICloudSignInTests: XCTestCase {
 
     private func signOutIfSignedIn() {
         goToSettingsRoot()
-        guard let accountRow = signedInAccountRow() else {
+        guard signedInAccountRow() != nil else {
             log("No signed-in account row on the Settings root; skipping sign-out.")
             return
         }
-        accountRow.tapCenter()
-
-        let signOut = button(matching: ["Sign Out", "退出登录"])
-        scrollUntilHittable(signOut)
-        guard signOut.isOnScreen else {
+        guard tapSignOutOnAccountPage() else {
             dump("no-sign-out-button")
             XCTFail("Found the account page but no Sign Out button.")
             return
         }
-        signOut.tapCenter()
 
         // Then a series of prompts, in an order that varies by iOS version: the
         // Find My password alert, "keep a copy of your data" with a Sign Out button,
         // and an "Are you sure?" confirmation. Answer whatever shows up until the
         // Settings root offers sign-in again.
-        let deadline = Date(timeIntervalSinceNow: 180)
+        let deadline = Date(timeIntervalSinceNow: 300)
+        var lastStep = Date()
         while Date() < deadline {
             if signInEntry().exists { log("Signed out."); return }
-            if fillPasswordPromptIfShown() { continue }
-            // iOS 26 first offers "Erase This iPhone" vs "Sign Out Without Erasing"
-            // (抹掉此 iPhone / 退出登录但不抹掉). Only ever take the non-erasing one.
-            if tapSignOutWithoutErasing() { continue }
-            // When an app still holds data it has not uploaded (seen with Reminders on
-            // the partner simulator), Continue raises an alert warning that this data
-            // will be removed: 了解如何保留这些数据 / 仍然继续 / 取消. Its buttons match
-            // none of the labels below, so without this the loop kept tapping the
-            // sheet's Continue and Sign Out underneath it and never got past the alert.
-            if tapFirst(["Continue Anyway", "仍然继续"], preferAlert: true) { continue }
-            // …which then explains what stays on the device, with Continue / Cancel. The
-            // account page's Sign Out row stays in the tree underneath this sheet, so
-            // Continue must win over "Sign Out" below.
-            if tapFirst(["Continue", "继续"]) { continue }
-            // "Turn Off" (Find My) only inside an alert: in Chinese the sheet's X close
-            // button is also "关闭", and tapping it just dismisses the sign-out flow.
-            if tapFirst(["Turn Off", "关闭"], alertsOnly: true) { continue }
-            // Keep-a-copy sheet and the final confirmation both end in "Sign Out".
-            if tapFirst(["Sign Out", "退出登录"], preferAlert: true) { continue }
-            if tapFirst(["Keep on My iPhone", "保留在我的 iPhone 上"], preferAlert: true) { continue }
+            if answerSignOutPrompt() { lastStep = Date(); continue }
             sleep(2)
             goToSettingsRootIfIdle()
+            // Nothing to answer and the account is still there: the tap opened another page,
+            // or a password alert for the expired session came first. Start over.
+            if Date().timeIntervalSince(lastStep) > 20, !isPromptShown, signedInAccountRow() != nil {
+                log("Still signed in; tapping Sign Out once more.")
+                _ = tapSignOutOnAccountPage()
+                lastStep = Date()
+            }
         }
         dump("sign-out-timeout")
-        XCTFail("Sign-out did not finish within 3 minutes.")
+        XCTFail("Sign-out did not finish within 5 minutes.")
+    }
+
+    /// Opens the account page from the Settings root and taps Sign Out at its end. Family
+    /// Sharing and the device list load after the page opens and push that button down, and
+    /// a tap meanwhile opens one of them instead, so it must stand still first.
+    private func tapSignOutOnAccountPage() -> Bool {
+        guard let accountRow = signedInAccountRow() else { return false }
+        accountRow.tapCenter()
+        sleep(3)
+        let signOut = button(matching: ["Sign Out", "退出登录"])
+        let deadline = Date(timeIntervalSinceNow: 60)
+        var lastFrame = CGRect.null
+        var unmoved = 0
+        while Date() < deadline {
+            if fillPasswordPromptIfShown() { continue }
+            scrollUntilHittable(signOut)
+            guard signOut.isOnScreen else { sleep(2); continue }
+            let frame = signOut.frame
+            unmoved = frame == lastFrame ? unmoved + 1 : 0
+            lastFrame = frame
+            if unmoved >= 4 {
+                log("Tap \"Sign Out\" on the account page")
+                signOut.tapCenter()
+                sleep(3)
+                return true
+            }
+            sleep(1)
+        }
+        return false
+    }
+
+    /// Takes the step that fits the sign-out prompt on screen. Returns whether there was one.
+    private func answerSignOutPrompt() -> Bool {
+        if fillPasswordPromptIfShown() { return true }
+        // iOS 26 first offers "Erase This iPhone" vs "Sign Out Without Erasing"
+        // (抹掉此 iPhone / 退出登录但不抹掉). Only ever take the non-erasing one.
+        if tapSignOutWithoutErasing() { return true }
+        // When an app still holds data it has not uploaded (seen with Reminders on
+        // the partner simulator), Continue raises an alert warning that this data
+        // will be removed: 了解如何保留这些数据 / 仍然继续 / 取消. Its buttons match
+        // none of the labels below, so without this the loop kept tapping the
+        // sheet's Continue and Sign Out underneath it and never got past the alert.
+        if tapFirst(["Continue Anyway", "仍然继续"], preferAlert: true) { return true }
+        // …which then explains what stays on the device, with Continue / Cancel. The
+        // account page's Sign Out row stays in the tree underneath this sheet, so
+        // Continue must win over "Sign Out" below.
+        if tapFirst(["Continue", "继续"]) { return true }
+        // "Turn Off" (Find My) only inside an alert: in Chinese the sheet's X close
+        // button is also "关闭", and tapping it just dismisses the sign-out flow.
+        if tapFirst(["Turn Off", "关闭"], alertsOnly: true) { return true }
+        // Keep-a-copy sheet and the final confirmation both end in "Sign Out".
+        if tapFirst(["Sign Out", "退出登录"], preferAlert: true) { return true }
+        return tapFirst(["Keep on My iPhone", "保留在我的 iPhone 上"], preferAlert: true)
     }
 
     // MARK: - Sign in
@@ -340,9 +377,12 @@ final class SimulatorICloudSignInTests: XCTestCase {
 
     /// When nothing on screen matched, a pushed page may be hiding the root.
     private func goToSettingsRootIfIdle() {
-        guard !settings.alerts.firstMatch.exists, !settings.sheets.firstMatch.exists,
-              !springboard.alerts.firstMatch.exists else { return }
-        goToSettingsRoot()
+        if !isPromptShown { goToSettingsRoot() }
+    }
+
+    private var isPromptShown: Bool {
+        settings.alerts.firstMatch.exists || settings.sheets.firstMatch.exists
+            || springboard.alerts.firstMatch.exists
     }
 
     private func log(_ message: String) { print("[sim-icloud] \(message)") }

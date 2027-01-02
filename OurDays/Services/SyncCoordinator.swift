@@ -246,6 +246,9 @@ struct SyncCoordinator {
         settings.lastSyncError = nil
         var timing = SyncTimingLog()
         syncInfo("foregroundSync begin")
+        let agenda = LiveAgenda.shared
+        let syncID = agenda?.startSync()
+        let originalRelationship = settings.agendaRelationship
 
         do {
             let syncedAt = Date()
@@ -261,7 +264,10 @@ struct SyncCoordinator {
             // are generated or uploaded; without it, cloud sync cannot run.
             if shouldRunCloudKit, let cloudKit, !settings.hasSyncedMemberID {
                 do {
-                    settings.currentMemberID = try await cloudKit.fetchCurrentUserRecordID()
+                    let member = try await cloudKit.fetchCurrentUserRecordID()
+                    let sameRequest = agenda?.isLatest(syncID) == true && originalRelationship == settings.agendaRelationship
+                    settings.currentMemberID = member
+                    if sameRequest && settings.agendaAccountChanged { settings.agendaAccountChanged = false }
                     timing.mark("memberIDFetched")
                 } catch {
                     settings.lastSyncError = CloudKitSharingFailureMessage.userFacingMessage(for: error)
@@ -270,6 +276,15 @@ struct SyncCoordinator {
                 }
             }
             if shouldRunCloudKit, let cloudKit, settings.hasSyncedMemberID {
+                // Only a reported account change needs confirmation. Normal
+                // calendar imports add no CloudKit round trips.
+                if agenda?.isLatest(syncID) == true, settings.agendaAccountChanged,
+                   originalRelationship == settings.agendaRelationship,
+                   let user = try? await cloudKit.fetchCurrentUserRecordID(),
+                   user == settings.currentMemberID, agenda?.isLatest(syncID) == true,
+                   originalRelationship == settings.agendaRelationship {
+                    settings.agendaAccountChanged = false
+                }
                 await cloudKit.rememberZoneChanges(forAccountID: settings.currentMemberID)
             }
             // Before the ShareCal fallback below: a new device takes the calendar
@@ -483,6 +498,7 @@ struct SyncCoordinator {
             settings.invitationIDsWithLocalEventSeen = invitationCheck.seenInvitationIDs
             if !canceledInvitations.isEmpty {
                 try modelContext.save()
+                agenda?.invitationsChanged(settings: settings, in: modelContext)
             }
             if shouldRunCloudKit {
                 guard let cloudKit else {
@@ -505,7 +521,12 @@ struct SyncCoordinator {
                 async let outgoingParticipantIDsTask = cloudKit.fetchOutgoingShareParticipantIDs(
                     ownerMemberID: settings.currentMemberID
                 )
-                async let sharedZoneIDsTask = cloudKit.fetchSharedCoupleSpaceZoneIDs()
+                let listingRelationship = settings.agendaRelationship
+                async let sharedZoneIDsTask = LiveAgenda.incomingZones(
+                    syncID, relationship: listingRelationship, host: agenda, settings: settings
+                ) {
+                    try await cloudKit.fetchSharedCoupleSpaceZoneIDs()
+                }
                 let outgoingParticipantIDs = try await outgoingParticipantIDsTask
                 timing.mark("cloudOutgoingParticipantsFetched count=\(outgoingParticipantIDs.count)")
                 let fetchedSharedZoneIDs = try await sharedZoneIDsTask
@@ -533,6 +554,7 @@ struct SyncCoordinator {
                     // picks a partner; otherwise we could expose fresh data to a
                     // participant who is about to be rejected, or mix two
                     // people's data.
+                    agenda?.invalidate()
                     timing.mark("cloudPairingConflictDetected")
                     settings.lastSyncAt = .now
                     settings.syncPhase = .idle
@@ -544,6 +566,7 @@ struct SyncCoordinator {
                 // status would pass through a half-pairing (an unpairing partner reads as
                 // "waiting for you to share" for a moment) and the UI would react to it.
                 settings.partnerShareOwnerID = resolution.partnerID
+                if agenda?.isLatest(syncID) == true { agenda?.observe(.init(settings)) }
                 var pairingDayConfirmed = false
                 // Still paired to the same person although an unpair is on record (one
                 // of my devices went through a clear this one never saw): say so, so the
@@ -718,14 +741,20 @@ struct SyncCoordinator {
                 }
                 let activeSharedZoneIDs = fetchedSharedZoneIDs.filter { $0.ownerName == resolution.partnerID }
                 timing.mark("cloudActiveSharedZones selected=\(activeSharedZoneIDs.count)")
+                let agendaRequest = agenda?.isLatest(syncID) == true && !activeSharedZoneIDs.isEmpty
+                    && !pairingChangedMeanwhile() ? agenda?.begin(settings) : nil
 
                 async let accessRequestsTask = cloudKit.fetchCalendarAccessRequests(sharedZoneIDs: activeSharedZoneIDs)
-                async let sharedMirrorsTask = cloudKit.fetchSharedEventMirrors(sharedZoneIDs: activeSharedZoneIDs)
+                async let sharedMirrorsTask = LiveAgenda.incoming(agendaRequest, host: agenda, settings: settings) {
+                    try await cloudKit.fetchSharedEventMirrors(sharedZoneIDs: activeSharedZoneIDs)
+                }
                 async let commentsTask = cloudKit.fetchEventCommentsByZone(sharedZoneIDs: activeSharedZoneIDs)
                 // My own zone after the writes above; shares its download with the comments.
                 async let ownMirrorsTask = cloudKit.fetchOwnEventMirrors(currentMemberID: settings.currentMemberID)
                 async let invitationsTask = cloudKit.fetchEventInvitations(sharedZoneIDs: activeSharedZoneIDs)
-                async let memberProfilesTask = cloudKit.fetchMemberProfiles(sharedZoneIDs: activeSharedZoneIDs)
+                async let memberProfilesTask = LiveAgenda.incoming(agendaRequest, host: agenda, settings: settings) {
+                    try await cloudKit.fetchMemberProfiles(sharedZoneIDs: activeSharedZoneIDs)
+                }
                 if let cloudOwnMirrors {
                     // Persist this device's generated mirrors (not the cloud copy for
                     // un-uploaded adopted records) so subsequent syncs do not mistake a
@@ -795,14 +824,22 @@ struct SyncCoordinator {
                 )
                 timing.mark("cloudSharedMirrorsFetched count=\(sharedMirrors.count) importable=\(importableSharedMirrors.count)")
                 let ownerIDsToPurge = Set([previousPartnerShareOwnerID, partnerShareOwnerID].compactMap { $0 })
-                for ownerID in ownerIDsToPurge {
-                    try purgeStalePartnerMirrors(
-                        importedMirrors: ownerID == partnerShareOwnerID ? importableSharedMirrors : [],
-                        partnerShareOwnerID: ownerID,
-                        modelContext: modelContext
-                    )
+                do {
+                    for ownerID in ownerIDsToPurge {
+                        try purgeStalePartnerMirrors(
+                            importedMirrors: ownerID == partnerShareOwnerID ? importableSharedMirrors : [],
+                            partnerShareOwnerID: ownerID,
+                            modelContext: modelContext
+                        )
+                    }
+                    try upsert(mirrors: importableSharedMirrors, modelContext: modelContext)
+                } catch {
+                    agenda?.reject(agendaRequest, settings: settings)
+                    throw error
                 }
-                try upsert(mirrors: importableSharedMirrors, modelContext: modelContext)
+                // Do not leave a withdrawn title on screen while unrelated
+                // comment or invitation downloads are pending.
+                agenda?.imported(agendaRequest, settings: settings, in: modelContext, awaitingInvitations: true)
                 let fetchedCommentsByZone = try await commentsTask
                 let fetchedComments = fetchedCommentsByZone.flatMap(\.comments)
                 let cloudComments = PartnerScopedDataPolicy.scoped(
@@ -819,6 +856,7 @@ struct SyncCoordinator {
                     partnerID: resolution.partnerID
                 )
                 try upsert(invitations: cloudInvitations, modelContext: modelContext)
+                agenda?.imported(agendaRequest, settings: settings, in: modelContext)
                 timing.mark("cloudInvitationsFetched count=\(cloudInvitations.count)")
                 let ownMirrorsAfterWrites = try await ownMirrorsTask
                 // Only with my other devices' selection taken in: an old one here could take
@@ -945,6 +983,7 @@ struct SyncCoordinator {
                     }
                 }
             } else if !settings.iCloudSharingEnabled {
+                agenda?.invalidate(.unpaired)
                 settings.partnerShareOwnerID = nil
                 settings.partnerSyncedDisplayName = nil
                 settings.partnerSyncedAvatar = nil

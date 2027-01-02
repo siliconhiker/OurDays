@@ -6,6 +6,7 @@ final class SettingsStore {
     var currentMemberID: String {
         didSet {
             if currentMemberID != oldValue {
+                agendaRelationship = UUID()
                 calendarDisplayRevision += 1
                 calendarDisplay = CalendarDisplayPreferences()
                 resetOwnZone()
@@ -25,12 +26,14 @@ final class SettingsStore {
     var partnerNoteName: String {
         didSet {
             defaults.set(partnerNoteName, forKey: Key.partnerNoteName)
+            agendaNoteRelationship = agendaRelationship
             markRelayedEdit(\.partnerNoteUpdatedAt)
         }
     }
     var partnerShareOwnerID: String? {
         didSet {
             if partnerShareOwnerID != oldValue {
+                agendaRelationship = UUID()
                 clearPartnerDisplay()
                 // What the last partner saw; the next sync reads what is there now.
                 if ownZoneReportState.reportedIdentifier != nil { ownZoneReportState.reportedIdentifier = nil }
@@ -349,10 +352,32 @@ final class SettingsStore {
     /// its stale view of the pairing back (`SyncCoordinator`).
     var localPairingChangeCount = 0
 
+    // The same two people can leave and rejoin. A previous home screen
+    // snapshot must never be restored for a different relationship.
+    var agendaAccountChanged: Bool {
+        didSet { defaults.set(agendaAccountChanged, forKey: "agendaAccountChanged") }
+    }
+    // Notes predate per-pairing widget state. Never attach an unbound
+    // note to a different person's Home Screen or accessibility summary.
+    private var agendaNoteRelationship: UUID? {
+        didSet { defaults.set(agendaNoteRelationship?.uuidString, forKey: "agendaNoteRelationship") }
+    }
+    var agendaPartnerNote: String {
+        agendaNoteRelationship == agendaRelationship ? partnerNoteName : ""
+    }
+    private(set) var agendaRelationship: UUID {
+        didSet { defaults.set(agendaRelationship.uuidString, forKey: "agendaRelationship") }
+    }
+
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        agendaAccountChanged = defaults.bool(forKey: "agendaAccountChanged")
+        let relationship = defaults.string(forKey: "agendaRelationship").flatMap(UUID.init(uuidString:)) ?? UUID()
+        agendaRelationship = relationship
+        agendaNoteRelationship = defaults.string(forKey: "agendaNoteRelationship").flatMap(UUID.init(uuidString:))
+        defaults.set(relationship.uuidString, forKey: "agendaRelationship")
         calendarDisplay = defaults.data(forKey: Key.calendarDisplay).flatMap {
             try? JSONDecoder().decode(CalendarDisplayPreferences.self, from: $0)
         } ?? CalendarDisplayPreferences()
@@ -553,6 +578,8 @@ final class SettingsStore {
            OwnSettingsRelayAdoptionPolicy.adoptsPartnerNote(note, currentPartnerID: partnerShareOwnerID),
            OwnSettingsRelayAdoptionPolicy.shouldAdopt(relayedAt: note.updatedAt, localAt: effectivePartnerNoteUpdatedAt) {
             if partnerNoteName != note.noteName { partnerNoteName = note.noteName }
+            // A newly adopted note can have exactly the same spelling.
+            if agendaNoteRelationship != agendaRelationship { agendaNoteRelationship = agendaRelationship }
             let avatar = MemberAvatarPolicy.normalized(note.avatarOverride)
             if partnerAvatarOverride != avatar { partnerAvatarOverride = avatar }
             partnerNoteUpdatedAt = note.updatedAt
@@ -643,6 +670,7 @@ final class SettingsStore {
     /// halves of the pairing. Used when I unpair and when the partner unpairs me.
     func clearPairingState() {
         localPairingChangeCount += 1
+        agendaRelationship = UUID()
         clearPartnerDisplay()
         iCloudSharingEnabled = false
         hasStartedPairing = false

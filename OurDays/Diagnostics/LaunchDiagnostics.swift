@@ -314,6 +314,11 @@ enum ShareCalLaunchDiagnostics {
         if let title = ShareCalLaunchDiagnosticPolicy.probeSmokeCalendarEventTitle(arguments: arguments) {
             await probeSmokeCalendar(eventTitle: title, services: services, settings: settings, modelContext: modelContext)
         }
+        if let title = ShareCalLaunchDiagnosticPolicy.probeLateSmokeCalendarEventTitle(arguments: arguments) {
+            await probeSmokeCalendar(
+                eventTitle: title, comesLate: true, services: services, settings: settings, modelContext: modelContext
+            )
+        }
         if let twins = ShareCalLaunchDiagnosticPolicy.twins(arguments: arguments) {
             await runTwins(
                 twins.action, title: twins.title, services: services, settings: settings, modelContext: modelContext
@@ -420,10 +425,25 @@ enum ShareCalLaunchDiagnostics {
 
     /// What this device makes of the throwaway calendar another device of mine created:
     /// waits for iCloud Calendar to bring it, syncs, then reads the switch.
+    /// `comesLate`: syncs before the calendar is here, and once it is, flips another switch
+    /// there and back before the next sync, as a person may.
     private static func probeSmokeCalendar(
-        eventTitle: String, services: AppServices, settings: SettingsStore, modelContext: ModelContext
+        eventTitle: String, comesLate: Bool = false,
+        services: AppServices, settings: SettingsStore, modelContext: ModelContext
     ) async {
         let startedAt = Date.now
+        if comesLate {
+            while settings.syncPhase == .syncing { try? await Task.sleep(for: .milliseconds(200)) }
+            await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
+            let isAwaited = CalendarSelectionRelayPolicy
+                .unavailable(settings.relayedCalendarReferences, calendars: services.calendarAccess.calendars())
+                .contains { $0.title == ShareCalLaunchDiagnosticPolicy.smokeCalendarTitle }
+            guard settings.syncPhase != .failed, isAwaited else {
+                NSLog("%@ probeSmokeCalendar failed: no selection here that came before its calendar, sync error: %@",
+                      diag, settings.lastSyncError ?? "none")
+                return
+            }
+        }
         guard let calendar = await services.calendarAccess.waitForSmokeCalendar(
             eventTitle: eventTitle,
             timeout: ShareCalLaunchDiagnosticPolicy.calendarArrivalTimeout
@@ -432,6 +452,12 @@ enum ShareCalLaunchDiagnostics {
             return
         }
         let waited = Int(Date.now.timeIntervalSince(startedAt))
+        let calendars = services.calendarAccess.calendars()
+        if comesLate, let other = calendars.first(where: { $0.title != calendar.title }) {
+            let isSelected = settings.selectedCalendarIDs.contains(other.id)
+            settings.toggleCalendarSelection(other.id, isSelected: !isSelected, calendars: calendars)
+            settings.toggleCalendarSelection(other.id, isSelected: isSelected, calendars: calendars)
+        }
         await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
         guard settings.syncPhase != .failed else {
             NSLog("%@ probeSmokeCalendar failed: %@", diag, settings.lastSyncError ?? "sync failed")

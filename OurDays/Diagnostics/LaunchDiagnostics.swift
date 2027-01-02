@@ -301,6 +301,11 @@ enum ShareCalLaunchDiagnostics {
         if let isSelected = ShareCalLaunchDiagnosticPolicy.smokeCalendarSelection(arguments: arguments) {
             await selectSmokeCalendar(isSelected, services: services, settings: settings, modelContext: modelContext)
         }
+        if ShareCalLaunchDiagnosticPolicy.shouldUncheckAndDeleteSmokeCalendar(arguments: arguments) {
+            await selectSmokeCalendar(
+                false, deletingIt: true, services: services, settings: settings, modelContext: modelContext
+            )
+        }
         if ShareCalLaunchDiagnosticPolicy.shouldCheckOnlySmokeCalendar(arguments: arguments) {
             await selectSmokeCalendar(
                 true, uncheckingOthers: true, services: services, settings: settings, modelContext: modelContext
@@ -376,8 +381,9 @@ enum ShareCalLaunchDiagnostics {
     }
 
     /// Flips the throwaway calendar's switch exactly like the row in Settings, then syncs.
+    /// `deletingIt`: the calendar is deleted in between, like in the Calendar app.
     private static func selectSmokeCalendar(
-        _ isSelected: Bool, uncheckingOthers: Bool = false,
+        _ isSelected: Bool, uncheckingOthers: Bool = false, deletingIt: Bool = false,
         services: AppServices, settings: SettingsStore, modelContext: ModelContext
     ) async {
         guard let calendar = services.calendarAccess.smokeCalendar() else {
@@ -392,6 +398,14 @@ enum ShareCalLaunchDiagnostics {
         if uncheckingOthers {
             for id in settings.selectedCalendarIDs where id != calendar.id {
                 settings.toggleCalendarSelection(id, isSelected: false, calendars: calendars)
+            }
+        }
+        if deletingIt {
+            do {
+                try services.calendarAccess.removeSmokeCalendar()
+            } catch {
+                NSLog("%@ selectSmokeCalendar failed: %@", diag, String(describing: error))
+                return
             }
         }
         await runForegroundSync(services: services, settings: settings, modelContext: modelContext)
